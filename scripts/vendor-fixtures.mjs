@@ -6,8 +6,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-// stellar-contracts v0.8.0 (stellar-confidential 0.8.0).
-const SHA = process.argv[2] ?? "ddc327eb92d63709436da3a8455f641c2d5476c5";
+// stellar-contracts v0.9.0-rc.1.
+const SHA = process.argv[2] ?? "1f88887cacd8b4788226db406dbee32527293858";
 const BASE =
   `https://raw.githubusercontent.com/OpenZeppelin/stellar-contracts/${SHA}` +
   "/packages/confidential/circuits/lib/testdata";

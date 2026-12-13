@@ -1,0 +1,130 @@
+{
+  "_comment": "Limb split of a folded blinding (docs/sdk/conformance.md#vectors-this-specification-requires, docs/sdk/proving.md#witness-assembly): from an integer accumulator to the (r_lo, r_hi) a circuit's commit_folded opening takes. r_lo = x mod 2^128, r_hi = x >> 128, for x the accumulator reduced mod q (the Grumpkin group order). Expected values computed independently of the SDK; the three `commitments` entries are upstream's gadgets/commit_folded/vectors/{r_plus_4,q_minus_1,q_plus_1}.toml at stellar-contracts v0.9.0-rc.1, which circuits/scripts/check_folded_openings.sh proves with bb.",
+  "r": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001",
+  "q": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47",
+  "limbs": [
+    {
+      "name": "r_minus_5_plus_9",
+      "note": "representative r + 4 lies in [r, q): no single Field encodes it (the vector docs/sdk/conformance.md names)",
+      "addends": [
+        "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593effffffc",
+        "0x9"
+      ],
+      "accumulator": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000005",
+      "representative": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000005",
+      "r_lo": "0x2833e84879b9709143e1f593f0000005",
+      "r_hi": "0x30644e72e131a029b85045b68181585d"
+    },
+    {
+      "name": "sum_exceeds_q",
+      "note": "integer sum q + r - 5 exceeds q: the limbs are those of r - 5, not of the unreduced sum",
+      "addends": [
+        "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd44",
+        "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593efffffff"
+      ],
+      "accumulator": "0x60c89ce5c263405370a08b6d0302b0babfb552d9e22b3b1e800281aac87cfd43",
+      "representative": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593effffffc",
+      "r_lo": "0x2833e84879b9709143e1f593effffffc",
+      "r_hi": "0x30644e72e131a029b85045b68181585d"
+    },
+    {
+      "name": "q_minus_1",
+      "note": "the largest canonical blinding",
+      "addends": [
+        "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd46"
+      ],
+      "accumulator": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd46",
+      "representative": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd46",
+      "r_lo": "0x97816a916871ca8d3c208c16d87cfd46",
+      "r_hi": "0x30644e72e131a029b85045b68181585d"
+    },
+    {
+      "name": "q_plus_1",
+      "note": "q + 1 reduces to 1: the limbs of q + 1 itself open the same commitment, and Barretenberg rejects them",
+      "addends": [
+        "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47",
+        "0x1"
+      ],
+      "accumulator": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd48",
+      "representative": "0x1",
+      "r_lo": "0x00000000000000000000000000000001",
+      "r_hi": "0x00000000000000000000000000000000"
+    },
+    {
+      "name": "exactly_q",
+      "note": "q reduces to 0",
+      "addends": [
+        "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47"
+      ],
+      "accumulator": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd47",
+      "representative": "0x0",
+      "r_lo": "0x00000000000000000000000000000000",
+      "r_hi": "0x00000000000000000000000000000000"
+    },
+    {
+      "name": "zero",
+      "note": "deposit-only accounts carry blinding 0",
+      "addends": [
+        "0x0"
+      ],
+      "accumulator": "0x0",
+      "representative": "0x0",
+      "r_lo": "0x00000000000000000000000000000000",
+      "r_hi": "0x00000000000000000000000000000000"
+    },
+    {
+      "name": "below_2_128",
+      "note": "fits the low limb",
+      "addends": [
+        "0xffffffffffffffffffffffffffffffff"
+      ],
+      "accumulator": "0xffffffffffffffffffffffffffffffff",
+      "representative": "0xffffffffffffffffffffffffffffffff",
+      "r_lo": "0xffffffffffffffffffffffffffffffff",
+      "r_hi": "0x00000000000000000000000000000000"
+    },
+    {
+      "name": "two_to_128",
+      "note": "first value with a high limb",
+      "addends": [
+        "0x100000000000000000000000000000000"
+      ],
+      "accumulator": "0x100000000000000000000000000000000",
+      "representative": "0x100000000000000000000000000000000",
+      "r_lo": "0x00000000000000000000000000000000",
+      "r_hi": "0x00000000000000000000000000000001"
+    }
+  ],
+  "commitments": [
+    {
+      "name": "r_plus_4",
+      "accepted": true,
+      "v": "7",
+      "blinding": "0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000005",
+      "r_lo": "0x2833e84879b9709143e1f593f0000005",
+      "r_hi": "0x30644e72e131a029b85045b68181585d",
+      "cx": "0x0e823be803549189fb1209ca5cb0a1656a331e416f6eb25816b1062377b6fee2",
+      "cy": "0x05cc438961493ad8a40b789abb46d7d392be8b4158f2a077392f033dab043448"
+    },
+    {
+      "name": "q_minus_1",
+      "accepted": true,
+      "v": "7",
+      "blinding": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd46",
+      "r_lo": "0x97816a916871ca8d3c208c16d87cfd46",
+      "r_hi": "0x30644e72e131a029b85045b68181585d",
+      "cx": "0x2ba518c50efaaa707099ffbaa41faeb8855f2b932455865e73bdab103e9582db",
+      "cy": "0x1dfe91b79b0bee943018fe66018505e23e40558937085b66d1332624904a0116"
+    },
+    {
+      "name": "q_plus_1",
+      "accepted": false,
+      "v": "7",
+      "blinding": "0x30644e72e131a029b85045b68181585d97816a916871ca8d3c208c16d87cfd48",
+      "r_lo": "0x97816a916871ca8d3c208c16d87cfd48",
+      "r_hi": "0x30644e72e131a029b85045b68181585d",
+      "cx": "0x15c2d13f15cc54c246d6c87563f9e4dc4aa4b490af8417ead81f176eaa9d96fd",
+      "cy": "0x2da5801abbbda5ae28feef5cf90b9e2e7e20714025c4f21db5769cf6594f15eb"
+    }
+  ]
+}

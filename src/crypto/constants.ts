@@ -169,6 +169,7 @@ export const CIRCUIT_TYPE = {
   SpenderTransfer: 3,
   SetSpender: 4,
   Clawback: 100,
+  Recover: 101,
 } as const;
 
 export type CircuitTypeName = keyof typeof CIRCUIT_TYPE;

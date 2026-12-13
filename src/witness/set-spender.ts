@@ -26,7 +26,7 @@ import {
   encryptEscAllowRAuditor,
   encryptEscDvk,
 } from "../crypto/poseidon2.js";
-import { fieldIn, pointIn, type NoirInputs } from "./common.js";
+import { fieldIn, foldedIn, pointIn, type NoirInputs } from "./common.js";
 
 export interface SetSpenderParams {
   /** Owner's contract-bound key set. */
@@ -34,7 +34,8 @@ export interface SetSpenderParams {
   /**
    * Owner's current spendable plaintext / blinding. Take them from
    * `StateEngine.spendableForProof()`, which checks them against on-chain
-   * C_spend; this builder does not.
+   * C_spend; this builder does not. `r` may be a fold sum anywhere in
+   * `[0, p)`: the circuit takes it as two limbs (S3, `commit_folded`).
    */
   v: bigint;
   r: bigint;
@@ -125,7 +126,7 @@ export function buildSetSpenderWitness(p: SetSpenderParams): SetSpenderWitness {
   const inputs: NoirInputs = {
     sk: fieldIn(keys.sk),
     v: fieldIn(v),
-    r: fieldIn(r),
+    ...foldedIn("r", r),
     v_a: fieldIn(amount),
     r_e: fieldIn(rE),
     ...pointIn("c_spend", cSpend),

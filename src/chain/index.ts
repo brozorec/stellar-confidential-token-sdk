@@ -6,4 +6,5 @@ export * from "./indexer.js";
 export * from "./event-source.js";
 export * from "./factory.js";
 export * from "./admin.js";
+export * from "./approval.js";
 export * from "./errors.js";

@@ -22,7 +22,7 @@ import {
   encryptBalance,
   spongeSqueeze2,
 } from "../crypto/poseidon2.js";
-import { fieldIn, pointIn, type NoirInputs } from "./common.js";
+import { fieldIn, foldedIn, pointIn, type NoirInputs } from "./common.js";
 
 export interface TransferParams {
   /** Sender's contract-bound key set. */
@@ -30,7 +30,8 @@ export interface TransferParams {
   /**
    * Sender's current spendable plaintext / blinding. Take them from
    * `StateEngine.spendableForProof()`, which checks them against on-chain
-   * C_spend; this builder does not.
+   * C_spend; this builder does not. `r` may be a fold sum anywhere in
+   * `[0, p)`: the circuit takes it as two limbs (T3, `commit_folded`).
    */
   v: bigint;
   r: bigint;
@@ -119,7 +120,7 @@ export function buildTransferWitness(p: TransferParams): TransferWitness {
   const inputs: NoirInputs = {
     sk: fieldIn(keys.sk),
     v: fieldIn(v),
-    r: fieldIn(r),
+    ...foldedIn("r", r),
     v_transfer: fieldIn(amount),
     r_e: fieldIn(rE),
     ...pointIn("c_spend", cSpend),

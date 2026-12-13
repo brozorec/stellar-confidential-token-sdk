@@ -17,7 +17,7 @@ import {
   encryptAuditorSender,
   encryptBalance,
 } from "../crypto/poseidon2.js";
-import { fieldIn, pointIn, type NoirInputs } from "./common.js";
+import { fieldIn, foldedIn, pointIn, type NoirInputs } from "./common.js";
 
 export interface WithdrawParams {
   /** Holder's contract-bound key set. */
@@ -28,7 +28,11 @@ export interface WithdrawParams {
    * C_spend; this builder does not.
    */
   v: bigint;
-  /** Current spendable-balance blinding factor `r` (opening of C_spend). */
+  /**
+   * Current spendable-balance blinding factor `r` (opening of C_spend). It
+   * may be a fold sum anywhere in `[0, p)`: the circuit takes it as two limbs
+   * (W3, `commit_folded`).
+   */
   r: bigint;
   /** Public withdrawal amount `a` (0 ≤ a ≤ v). */
   amount: bigint;
@@ -86,7 +90,7 @@ export function buildWithdrawWitness(p: WithdrawParams): WithdrawWitness {
   const inputs: NoirInputs = {
     sk: fieldIn(keys.sk),
     v: fieldIn(v),
-    r: fieldIn(r),
+    ...foldedIn("r", r),
     r_e: fieldIn(rE),
     ...pointIn("c_spend", cSpend),
     ...pointIn("y", keys.Y),

@@ -13,6 +13,7 @@ import {
   Account,
   Contract,
   Keypair,
+  Operation,
   TransactionBuilder,
   BASE_FEE,
   rpc,
@@ -36,6 +37,13 @@ const POLL_INTERVAL_MS = 2000;
 const MAX_POLL_ATTEMPTS = 60;
 
 /**
+ * Default lifetime of a second party's authorization, in ledgers past the
+ * simulation's: about five minutes, comfortably past the 180 s the
+ * transaction itself stays valid.
+ */
+const DEFAULT_AUTH_VALID_LEDGERS = 60;
+
+/**
  * Minimal transaction signer. A Node script wraps a {@link Keypair} via
  * {@link keypairSigner}; the web app wraps Freighter's `signTransaction`.
  */
@@ -44,6 +52,62 @@ export interface Signer {
   publicKey: string;
   /** Sign an assembled transaction (base64 XDR) and return signed base64 XDR. */
   sign(txXdrBase64: string): Promise<string>;
+}
+
+/**
+ * Authorizes an invocation on behalf of one address that is NOT the
+ * transaction source: a second party whose `require_auth` the call reaches. In
+ * this protocol that is the approver of a permissioned deployment, whose
+ * authorization deposits, transfers and recoveries need on top of the
+ * operation's own (docs/compliance.md#approval-gate; `approval.ts`).
+ */
+export interface AuthSigner {
+  /** The address this signs for (G- or C-). */
+  address: string;
+  /**
+   * Return the authorization entry to attach for {@link address}, signed and
+   * valid through `validUntilLedger` at least. `entry` is what simulation
+   * recorded for that address: its root invocation names the contract, the
+   * entry point and the arguments being authorized. An implementation decides
+   * from those, never from what the caller says the operation is, and may
+   * return an entry it built itself (its own nonce and expiry).
+   */
+  authorize(
+    entry: xdr.SorobanAuthorizationEntry,
+    validUntilLedger: number,
+    networkPassphrase: string,
+  ): Promise<xdr.SorobanAuthorizationEntry>;
+}
+
+export interface InvokeOptions {
+  /**
+   * Signers for the addresses, other than the transaction source, whose
+   * authorization the invocation requires.
+   */
+  auth?: AuthSigner[];
+  /**
+   * Ledgers past the simulation's that a second party's authorization is
+   * requested for (default 60, about five minutes).
+   */
+  authValidLedgers?: number;
+}
+
+/**
+ * The invocation requires the authorization of an address that is neither the
+ * transaction source nor covered by {@link InvokeOptions.auth}. Thrown before
+ * anything is submitted: sent as is, the transaction would fail on-chain.
+ */
+export class MissingAuthorizationError extends Error {
+  constructor(
+    readonly method: string,
+    readonly address: string,
+  ) {
+    super(
+      `${method} requires an authorization from ${address}, which is not the transaction source; ` +
+        "pass a signer for it in `auth`",
+    );
+    this.name = "MissingAuthorizationError";
+  }
 }
 
 export interface ContractIds {
@@ -262,17 +326,27 @@ export class ChainClient {
 
   /**
    * Build, simulate, assemble, sign, submit, and poll a contract invocation.
-   * Auth is taken from simulation; for these operations the source account is the
-   * sole auth principal, so a single signature suffices.
+   *
+   * Auth is taken from simulation. Where the transaction source is the only
+   * authorizer, its envelope signature covers everything. Where simulation
+   * records an authorization for another address (the approver of a
+   * permissioned deployment), the matching {@link InvokeOptions.auth} signer
+   * authorizes that entry, and the transaction is simulated again with the
+   * signed entries attached, which checks the signatures and sizes the
+   * footprint for them.
+   *
+   * @throws {MissingAuthorizationError} if an address other than the source
+   *   must authorize and no signer for it was passed; nothing is submitted.
    */
   async invoke(
     contractId: string,
     method: string,
     args: xdr.ScVal[],
     signer: Signer,
+    opts: InvokeOptions = {},
   ): Promise<InvokeResult> {
     const source = await this.server.getAccount(signer.publicKey);
-    const tx = new TransactionBuilder(source, {
+    let tx = new TransactionBuilder(source, {
       fee: BASE_FEE,
       networkPassphrase: this.cfg.networkPassphrase,
     })
@@ -280,9 +354,36 @@ export class ChainClient {
       .setTimeout(180)
       .build();
 
-    const sim = await this.server.simulateTransaction(tx);
+    let sim = await this.server.simulateTransaction(tx);
     if (rpc.Api.isSimulationError(sim)) {
       throw new Error(`simulate ${method} failed: ${sim.error}`);
+    }
+
+    const recorded = (sim as rpc.Api.SimulateTransactionSuccessResponse).result?.auth ?? [];
+    if (recorded.some(isAddressCredential)) {
+      const validUntil = sim.latestLedger + (opts.authValidLedgers ?? DEFAULT_AUTH_VALID_LEDGERS);
+      const auth: xdr.SorobanAuthorizationEntry[] = [];
+      for (const entry of recorded) {
+        if (!isAddressCredential(entry)) {
+          auth.push(entry);
+          continue;
+        }
+        const address = Address.fromScAddress(entry.credentials().address().address()).toString();
+        const authSigner = opts.auth?.find((a) => a.address === address);
+        if (!authSigner) throw new MissingAuthorizationError(method, address);
+        auth.push(await authSigner.authorize(entry, validUntil, this.cfg.networkPassphrase));
+      }
+      // Same transaction (cloneFrom keeps the sequence number), now carrying
+      // its authorizations: simulation enforces them instead of recording.
+      const op = tx.operations[0] as Operation.InvokeHostFunction;
+      tx = TransactionBuilder.cloneFrom(tx)
+        .clearOperations()
+        .addOperation(Operation.invokeHostFunction({ func: op.func, auth, source: op.source }))
+        .build();
+      sim = await this.server.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim)) {
+        throw new Error(`simulate ${method} failed: ${sim.error}`);
+      }
     }
     const assembled = rpc.assembleTransaction(tx, sim).build();
 
@@ -305,6 +406,11 @@ export class ChainClient {
     }
     throw new Error(`${method} confirmation timed out (tx ${send.hash})`);
   }
+}
+
+/** An entry a non-source address must sign (source-account entries ride on the envelope). */
+function isAddressCredential(entry: xdr.SorobanAuthorizationEntry): boolean {
+  return entry.credentials().switch() === xdr.SorobanCredentialsType.sorobanCredentialsAddress();
 }
 
 function sleep(ms: number): Promise<void> {

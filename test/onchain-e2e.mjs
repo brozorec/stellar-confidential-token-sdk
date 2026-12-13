@@ -7,16 +7,24 @@
 // (set_spender → spender_transfer ×2 → revoke_spender, and an expired
 // delegation force-revoked by compliance) with real proofs, checking after
 // every step that the SDK's openings — the owner's via StateEngine.sync, the
-// spender's via SpenderWallet — re-commit to the on-chain points and that the
-// emitted events decode to exactly what was submitted. Along the way it
-// exercises the factory and admin helpers (roles, freeze, allowlist,
-// compliance config).
+// spender's via SpenderWallet, the auditor's via AuditorEngine — re-commit to
+// the on-chain points and that the emitted events decode to exactly what was
+// submitted. The clawback proofs are built by the auditor from events alone.
+// Along the way it exercises the factory and admin helpers (roles, freeze,
+// allowlist, compliance config).
+//
+// It then deploys the permissioned token (designated auditor + approver) and
+// runs the approval gate — the host judging the approver's authorization, both
+// signed off the simulated entry and built detached from the operation's
+// public data — and a recovery of a frozen account's whole balance into
+// another account.
 //
 // Env-gated (needs a network and the example wasms), SKIPS cleanly when unset:
 //
-//   # build stellar-contracts v0.8.0 examples/confidential/* to wasm, e.g.
+//   # build stellar-contracts v0.9.0-rc.1 examples/confidential/* to wasm, e.g.
 //   #   stellar contract build --package confidential-verifier-example --out-dir <dir>
-//   #   (likewise -auditor-, -compliant-token-, -allowlist-policy-, -factory-example)
+//   #   (likewise -auditor-, -compliant-token-, -permissioned-token-,
+//   #   -allowlist-policy-, -factory-example)
 //   # and start a local network (testnet limits keep the cost check honest):
 //   #   docker run -d --rm -p 8011:8000 stellar/quickstart:latest --local --enable rpc --limits testnet
 //   CTD_E2E_RPC_URL=http://localhost:8011/rpc \
@@ -40,22 +48,30 @@ import {
 } from "@stellar/stellar-sdk";
 
 import {
+  ApprovalEntryError,
+  AuditorEngine,
   CIRCUIT_TYPE,
   ChainClient,
   CircuitProver,
   DelegationExpiredError,
   H,
   MANAGER_ROLE,
+  MemoryAuditorStore,
   MemoryStore,
+  MissingAuthorizationError,
   StateEngine,
   TOKEN_ROLES,
   addressToField,
   SpenderWallet,
   allowUser,
+  approvalSigner,
+  auditRecovered,
   auditSetSpender,
   auditSpenderTransfer,
   auditTransfer,
+  auditTransferRecipientChannel,
   auditWithdraw,
+  buildApprovalEntry,
   buildRegisterWitness,
   buildSetSpenderWitness,
   buildSpenderTransferWitness,
@@ -64,11 +80,15 @@ import {
   clawback,
   clawbackNonce,
   commit,
+  complianceConfigVal,
+  creditSequence,
   deployAllowlistAndToken,
+  depositApprovalArgs,
   deriveKeys,
+  describeApproval,
   disallowUser,
+  encodeSetSpenderData,
   fetchEvents,
-  fieldIn,
   forceRevokeSpender,
   freezeAccount,
   grantRole,
@@ -76,16 +96,22 @@ import {
   humanizeContractError,
   isAllowed,
   isFrozen,
+  isIdentity,
   keypairSigner,
+  optionAddr,
   parseContractErrorCode,
-  pointIn,
   pointToBytes,
   predictTokenAddress,
+  presignedApproval,
   randomScalar,
   readAdmin,
   readComplianceConfig,
+  readPermissionedConfig,
+  recover,
   scalarMul,
   setComplianceConfig,
+  setPermissionedConfig,
+  signApprovalEntry,
   submitDeposit,
   submitMerge,
   submitRegister,
@@ -94,6 +120,7 @@ import {
   submitSpenderTransfer,
   submitTransfer,
   submitWithdraw,
+  transferApprovalArgs,
   unfreezeAccount,
 } from "../src/index.ts";
 import { loadCircuit } from "../src/proving/artifacts.ts";
@@ -238,6 +265,7 @@ for (const [name, circuitType] of [
   ["spender_transfer", CIRCUIT_TYPE.SpenderTransfer],
   ["set_spender", CIRCUIT_TYPE.SetSpender],
   ["clawback", CIRCUIT_TYPE.Clawback],
+  ["recover", CIRCUIT_TYPE.Recover],
 ]) {
   const vk = readFileSync(new URL(`../circuits/vks/${name}.vk.bin`, import.meta.url));
   await client.invoke(
@@ -256,7 +284,7 @@ await client.invoke(
   [xdr.ScVal.scvU32(0), xdr.ScVal.scvBytes(Buffer.from(pointToBytes(kAud))), addr(ADMIN)],
   adminSigner,
 );
-check("registered six VKs + auditor key 0", (await client.auditorKey(0)).equals(kAud));
+check("registered seven VKs + auditor key 0", (await client.auditorKey(0)).equals(kAud));
 
 for (const who of [A, B]) await allowUser(client, adminSigner, policy, who, ADMIN);
 check("alice and bob allowlisted", (await isAllowed(client, policy, A)) && (await isAllowed(client, policy, B)));
@@ -280,7 +308,13 @@ const provers = {
   set_spender: new CircuitProver(loadCircuit("set_spender")),
   spender_transfer: new CircuitProver(loadCircuit("spender_transfer")),
   clawback: new CircuitProver(loadCircuit("clawback")),
+  recover: new CircuitProver(loadCircuit("recover")),
 };
+
+// The auditor's view of the same token: events and its secret, nothing else.
+const auditor = new AuditorEngine({
+  client, store: new MemoryAuditorStore(), auditorId: 0, keys: [kSecret], fromLedger,
+});
 
 /** Local openings must re-commit to the on-chain points. */
 async function expectOpenings(who, spend, receive) {
@@ -315,24 +349,11 @@ async function step(name, fn) {
   }
 }
 
-/** Clawback witness, built inline: the SDK has no clawback builder yet. */
-async function clawbackInputs(account, state, amount, destination) {
-  const acct = await client.confidentialBalance(account);
-  return {
-    k_aud: fieldIn(kSecret),
-    v_s: fieldIn(state.spendable.v),
-    r_s: fieldIn(state.spendable.r),
-    v_r: fieldIn(state.receiving.v),
-    r_r: fieldIn(state.receiving.r),
-    ...pointIn("c_spend", acct.spendableBalance),
-    ...pointIn("c_receive", acct.receivingBalance),
-    ...pointIn("k_aud", kAud),
-    alpha: fieldIn(amount),
-    addr_f: fieldIn(addrF),
-    _acct_f: fieldIn(addressToField(account)),
-    _dest_f: fieldIn(destination ? addressToField(destination) : 0n),
-    _nonce: fieldIn(BigInt(await clawbackNonce(client, token, account))),
-  };
+/** A clawback proof from the auditor's own replay of the events. */
+async function clawbackProof(account, amount, destination) {
+  await auditor.sync();
+  const w = await auditor.clawbackWitness({ account, amount, destination });
+  return (await provers.clawback.prove(w.inputs)).proof;
 }
 
 try {
@@ -453,10 +474,20 @@ try {
   await expectContractError("frozen alice cannot deposit (3601)", 3601, () => submitDeposit(client, aSigner, A, A, 1n));
 
   console.log("\nclawback (auditor proof, admin submits):");
+  // The auditor reaches alice's openings from the events and k alone; they
+  // must be the ones she holds through her viewing key.
+  await auditor.sync();
+  const audited = await auditor.openingsForProof(A).catch((e) => e);
+  check(
+    "auditor: openings replayed from events alone == alice's own",
+    audited?.spendable?.v === aBeforeClaw.spendable.v && audited.spendable.r === aBeforeClaw.spendable.r &&
+      audited.receiving.v === aBeforeClaw.receiving.v && audited.receiving.r === aBeforeClaw.receiving.r,
+    String(audited?.message ?? ""),
+  );
   const CLAW1 = 300_000n;
-  const c1 = await provers.clawback.prove(await clawbackInputs(A, aBeforeClaw, CLAW1, undefined));
+  const c1 = await clawbackProof(A, CLAW1, null);
   await step("clawback alice, destination None", () =>
-    clawback(client, adminSigner, token, A, CLAW1, undefined, c1.proof, ADMIN),
+    clawback(client, adminSigner, token, A, CLAW1, undefined, c1, ADMIN),
   );
   const aAfter1 = await expectSync("alice", aEngine);
   check(
@@ -465,10 +496,19 @@ try {
   );
   check("clawback nonce advanced to 1", (await clawbackNonce(client, token, A)) === 1);
 
+  // A clawback proof is single-use: the nonce it binds has advanced.
+  await expectContractError("replaying the clawback proof rejected (3506)", 3506, () =>
+    clawback(client, adminSigner, token, A, CLAW1, undefined, c1, ADMIN),
+  );
+
   const CLAW2 = 1n;
-  const c2 = await provers.clawback.prove(await clawbackInputs(A, aAfter1, CLAW2, ADMIN));
+  const c2 = await clawbackProof(A, CLAW2, ADMIN);
+  // The destination is bound into the proof: the operator cannot redirect it.
+  await expectContractError("clawback to another destination than the proven one rejected (3506)", 3506, () =>
+    clawback(client, adminSigner, token, A, CLAW2, B, c2, ADMIN),
+  );
   await step("clawback alice, destination Some(admin)", () =>
-    clawback(client, adminSigner, token, A, CLAW2, ADMIN, c2.proof, ADMIN),
+    clawback(client, adminSigner, token, A, CLAW2, ADMIN, c2, ADMIN),
   );
   const aAfter2 = await expectSync("alice", aEngine);
   check("alice: second clawback replayed", aAfter2?.spendable.v === aAfter1.spendable.v - CLAW2);
@@ -539,6 +579,16 @@ try {
   const dupProof = await provers.set_spender.prove(dup.inputs);
   await expectContractError("second set_spender for the pair rejected (3503)", 3503, () =>
     submitSetSpender(client, aSigner, A, B, liveUntil, dup, dupProof.proof),
+  );
+  // v0.9.0 bounds the expiry before anything else; submitSetSpender would
+  // refuse a past ledger itself, so this goes to the contract directly.
+  await expectContractError("set_spender with a past expiry ledger rejected (3515)", 3515, () =>
+    client.invoke(
+      token,
+      "set_spender",
+      [addr(A), addr(B), xdr.ScVal.scvU32(1), encodeSetSpenderData(dup, dupProof.proof)],
+      aSigner,
+    ),
   );
 
   console.log("\nspender_transfer (bob spends alice's allowance):");
@@ -617,6 +667,15 @@ try {
     aAfterRevoke?.spendable.v === aBeforeRevoke.spendable.v + (ESCROW - SPEND1 - SPEND2),
   );
   check("bob: no delegation after revoke", (await bWallet.allowance(A)) === null);
+  // The auditor folds the revoke from the delegation's last recorded opening.
+  await auditor.sync();
+  const auditedAfterRevoke = await auditor.openingsForProof(A).catch((e) => e);
+  check(
+    "auditor: standing opening survives set_spender → spender transfers → revoke",
+    auditedAfterRevoke?.spendable?.v === aAfterRevoke?.spendable.v &&
+      auditedAfterRevoke.spendable.r === aAfterRevoke.spendable.r,
+    String(auditedAfterRevoke?.message ?? ""),
+  );
   check("is_spender false after revoke", !(await client.isSpender(A, B)));
   await expectContractError("spending a revoked delegation rejected (3504)", 3504, () =>
     submitSpenderTransfer(client, bSigner, B, A, B, st2.w, st2.proof),
@@ -667,6 +726,309 @@ try {
   );
   check("bob: no delegation after the force revoke", (await bWallet.allowance(A)) === null);
   await step("unfreeze alice", () => unfreezeAccount(client, adminSigner, token, A, ADMIN));
+
+  // -------------------------------------------------------------------------
+  // Permissioned token: designated auditor, approval gate, recovery
+  // -------------------------------------------------------------------------
+
+  console.log("\npermissioned token:");
+  const approverKp = Keypair.random();
+  const carol = Keypair.random();
+  await Promise.all([fund(approverKp), fund(carol)]);
+  const APPROVER = approverKp.publicKey();
+  const C = carol.publicKey();
+  const cSigner = keypairSigner(carol.secret(), PASSPHRASE);
+  await allowUser(client, adminSigner, policy, C, ADMIN);
+
+  // The factory deploys the compliant token only; this one is created directly.
+  const pFromLedger = await client.latestLedger();
+  const pToken = await create(admin, await upload(admin, "permissioned_token"), [
+    addr(ADMIN),
+    addr(native),
+    addr(verifier),
+    addr(auditorReg),
+    complianceConfigVal({ policy, sacPassthrough: false }),
+    xdr.ScVal.scvU32(0),
+    optionAddr(APPROVER),
+  ]);
+  const pClient = new ChainClient({
+    rpcUrl: RPC_URL,
+    networkPassphrase: PASSPHRASE,
+    contracts: { token: pToken, verifier, auditor: auditorReg },
+  });
+  const pConfig = await readPermissionedConfig(pClient, pToken);
+  check(
+    "permissioned_config: designated auditor 0 + the approver",
+    pConfig?.auditorId === 0 && pConfig?.approver === APPROVER,
+    JSON.stringify(pConfig),
+  );
+  for (const role of Object.values(TOKEN_ROLES)) {
+    await grantRole(pClient, adminSigner, pToken, ADMIN, role, ADMIN);
+  }
+
+  const pAddrF = addressToField(pToken);
+  const paKeys = deriveKeys(randomScalar(), pAddrF);
+  const pbKeys = deriveKeys(randomScalar(), pAddrF);
+  const pcKeys = deriveKeys(randomScalar(), pAddrF);
+  const pEngine = (keys, address) =>
+    new StateEngine({ client: pClient, store: new MemoryStore(), keys, address, fromLedger: pFromLedger });
+  const paEngine = pEngine(paKeys, A);
+  const pcEngine = pEngine(pcKeys, C);
+  const pAuditor = new AuditorEngine({
+    client: pClient, store: new MemoryAuditorStore(), auditorId: 0, keys: [kSecret], fromLedger: pFromLedger,
+  });
+
+  // A second auditor exists in the shared registry, but this token's accounts
+  // may bind to the designated one only.
+  await client.invoke(
+    auditorReg,
+    "register_key",
+    [xdr.ScVal.scvU32(1), xdr.ScVal.scvBytes(Buffer.from(pointToBytes(scalarMul(randomScalar(), H)))), addr(ADMIN)],
+    adminSigner,
+  );
+  {
+    const w = buildRegisterWitness(paKeys, A);
+    const { proof } = await provers.register.prove(w.inputs);
+    await expectContractError("register under another auditor rejected (3608)", 3608, () =>
+      submitRegister(pClient, aSigner, A, 1, w, proof),
+    );
+  }
+  for (const [who, keys, signer, account] of [
+    ["alice", paKeys, aSigner, A],
+    ["bob", pbKeys, bSigner, B],
+    ["carol", pcKeys, cSigner, C],
+  ]) {
+    const w = buildRegisterWitness(keys, account);
+    const { proof } = await provers.register.prove(w.inputs);
+    await step(`register ${who} under the designated auditor`, () => submitRegister(pClient, signer, account, 0, w, proof));
+  }
+
+  console.log("\napproval gate:");
+  // The approver's rules run on the decoded approval; `asked` records what it saw.
+  const asked = [];
+  const approver = approvalSigner({
+    secret: approverKp.secret(),
+    token: pToken,
+    approve: (a) => {
+      asked.push(a);
+      return true;
+    },
+  });
+  const seqOf = (account) => creditSequence(pClient, pToken, account);
+  /** A detached approval: built and signed by the approver from public data alone. */
+  const issue = async (operation, args) =>
+    signApprovalEntry(
+      buildApprovalEntry({ approver: APPROVER, token: pToken, operation, args }),
+      approverKp.secret(),
+      (await pClient.latestLedger()) + 200,
+      PASSPHRASE,
+    );
+
+  const PDEP = 2_000_000n;
+  const unapproved = await submitDeposit(pClient, aSigner, A, A, PDEP).catch((e) => e);
+  check(
+    "deposit without the approver's authorization is refused before submission",
+    unapproved instanceof MissingAuthorizationError && unapproved.address === APPROVER,
+    String(unapproved),
+  );
+  check("credit_sequence(alice) starts at 0", (await seqOf(A)) === 0);
+  await step("deposit, approver signs the simulated entry", () =>
+    submitDeposit(pClient, aSigner, A, A, PDEP, { auth: [approver] }),
+  );
+  const sawDeposit = asked.at(-1);
+  check(
+    "the approver was asked for exactly (from, to, amount, sequence) on this token",
+    sawDeposit?.operation === "deposit" && sawDeposit.token === pToken && sawDeposit.from === A &&
+      sawDeposit.to === A && sawDeposit.amount === PDEP && sawDeposit.sequence === 0,
+  );
+  check("the credit advanced credit_sequence(alice) to 1", (await seqOf(A)) === 1);
+
+  const PDEP2 = 500_000n;
+  const depApproval = await issue("deposit", depositApprovalArgs(A, A, PDEP2, await seqOf(A)));
+  await step("deposit with a detached approval built from depositApprovalArgs", () =>
+    submitDeposit(pClient, aSigner, A, A, PDEP2, { auth: [presignedApproval(depApproval)] }),
+  );
+  const reused = await submitDeposit(pClient, aSigner, A, A, PDEP2, { auth: [presignedApproval(depApproval)] }).catch((e) => e);
+  check(
+    "a spent approval does not cover a second credit (the sequence moved)",
+    reused instanceof ApprovalEntryError,
+    String(reused),
+  );
+
+  await step("merge needs no approval", () => submitMerge(pClient, aSigner, A));
+  const paMerged = await expectSync("alice (permissioned)", paEngine);
+  check("alice: spendable holds both deposits", paMerged?.spendable.v === PDEP + PDEP2);
+
+  const PSENT = 700_000n;
+  const ptw = buildTransferWitness({
+    keys: paKeys, v: paMerged.spendable.v, r: paMerged.spendable.r, amount: PSENT,
+    pvkB: pbKeys.PVK, kAudR: kAud, kAudS: kAud,
+  });
+  const ptProof = await provers.transfer.prove(ptw.inputs);
+  const trApproval = await issue("confidential_transfer", transferApprovalArgs(A, B, ptw.payload, await seqOf(B)));
+  // What a compliance service checks before signing: the amount, from the
+  // recipient-auditor ciphertexts of the payload it is about to approve.
+  const trAsked = describeApproval(trApproval);
+  check(
+    "approver decrypts the transfer amount from the payload it signs",
+    trAsked.operation === "confidential_transfer" &&
+      auditTransferRecipientChannel(kSecret, trAsked.payload).amount === PSENT,
+  );
+  await step("confidential_transfer with a detached approval over (from, to, payload, sequence)", () =>
+    submitTransfer(pClient, aSigner, A, B, ptw, ptProof.proof, { auth: [presignedApproval(trApproval)] }),
+  );
+  check("the credit advanced credit_sequence(bob)", (await seqOf(B)) === 1);
+
+  // Delegation: set_spender is ungated by the approver, the spend is not.
+  const pbAcct = await pClient.confidentialBalance(B);
+  const pcAcct = await pClient.confidentialBalance(C);
+  const PESCROW = 300_000n;
+  const paOpen = (await expectSync("alice (permissioned)", paEngine)) && (await paEngine.spendableForProof());
+  const pssw = buildSetSpenderWitness({
+    keys: paKeys, v: paOpen.v, r: paOpen.r, amount: PESCROW, spender: B, yOp: pbAcct.spendingKey, kAudS: kAud,
+  });
+  const pssProof = await provers.set_spender.prove(pssw.inputs);
+  await step("set_spender needs no approval", async () =>
+    submitSetSpender(pClient, aSigner, A, B, (await pClient.latestLedger()) + 50_000, pssw, pssProof.proof),
+  );
+  const PSPEND = 100_000n;
+  const pbWallet = new SpenderWallet({ client: pClient, keys: pbKeys, address: B });
+  const pstw = buildSpenderTransferWitness({
+    keys: pbKeys,
+    allowance: await pbWallet.allowanceForProof(A),
+    amount: PSPEND,
+    pvkRecipient: pcAcct.viewingPublicKey,
+    kAudR: kAud,
+    kAudS: kAud,
+  });
+  const pstProof = await provers.spender_transfer.prove(pstw.inputs);
+  await step("confidential_transfer_from alice→carol by bob, approver signs", () =>
+    submitSpenderTransfer(pClient, bSigner, B, A, C, pstw, pstProof.proof, { auth: [approver] }),
+  );
+  const sawSpend = asked.at(-1);
+  check(
+    "the approver was asked for (spender, from, to, payload, sequence)",
+    sawSpend?.operation === "confidential_transfer_from" && sawSpend.spender === B && sawSpend.from === A &&
+      sawSpend.to === C && sawSpend.sequence === 0 && sawSpend.payload.sigmaANew === pstw.payload.sigmaANew,
+  );
+
+  const PWITHDRAW = 50_000n;
+  const paOpen2 = (await expectSync("alice (permissioned)", paEngine)) && (await paEngine.spendableForProof());
+  const pww = buildWithdrawWitness({ keys: paKeys, v: paOpen2.v, r: paOpen2.r, amount: PWITHDRAW, kAudS: kAud });
+  const pwProof = await provers.withdraw.prove(pww.inputs);
+  await step("withdraw needs no approval (holders can exit)", () =>
+    submitWithdraw(pClient, aSigner, A, A, PWITHDRAW, pww, pwProof.proof),
+  );
+
+  console.log("\nrecovery (alice lost her key; her balance moves to carol):");
+  // Alice also holds an unmerged credit, so both source commitments are live.
+  await step("deposit to alice (stays in receiving)", () =>
+    submitDeposit(pClient, aSigner, A, A, 10_000n, { auth: [approver] }),
+  );
+  await step("freeze alice", () => freezeAccount(pClient, adminSigner, pToken, A, ADMIN));
+  // An allowance left in escrow would stay behind with alice's delegation.
+  await step("force_revoke_spender alice/bob", () => forceRevokeSpender(pClient, adminSigner, pToken, A, B, ADMIN));
+  const paFinal = await expectSync("alice (permissioned)", paEngine);
+  const TOTAL = paFinal.spendable.v + paFinal.receiving.v;
+  check(
+    "alice holds deposits − transfer − spent allowance − withdrawal",
+    TOTAL === PDEP + PDEP2 + 10_000n - PSENT - PSPEND - PWITHDRAW,
+    String(TOTAL),
+  );
+
+  // The designated auditor builds the witness from its own replay.
+  await pAuditor.sync();
+  const rw = await pAuditor.recoverWitness({ from: A, to: C });
+  check("auditor: recover witness moves alice's whole committed balance", rw.recipientView.vTransfer === TOTAL);
+  const rProof = await provers.recover.prove(rw.inputs);
+  const cSeqBefore = await seqOf(C);
+  const noApprover = await recover(pClient, adminSigner, pToken, A, C, rw, rProof.proof, ADMIN).catch((e) => e);
+  check("recover without the approver is refused before submission", noApprover instanceof MissingAuthorizationError);
+  await step("recover alice → carol (17 public inputs; operator + approver)", () =>
+    recover(pClient, adminSigner, pToken, A, C, rw, rProof.proof, ADMIN, { auth: [approver] }),
+  );
+  const sawRecover = asked.at(-1);
+  check(
+    "the approver was asked for (from, to, payload, sequence) of the recovery",
+    sawRecover?.operation === "recover" && sawRecover.from === A && sawRecover.to === C &&
+      sawRecover.sequence === cSeqBefore && sawRecover.payload.cTransfer.equals(rw.payload.cTransfer),
+  );
+
+  const paGone = await pClient.confidentialBalance(A);
+  check(
+    "alice: both commitments reset to the identity",
+    paGone && isIdentity(paGone.spendableBalance) && isIdentity(paGone.receivingBalance),
+  );
+  const paAfter = await expectSync("alice (permissioned)", paEngine);
+  check("alice: replay restarts at zero", paAfter?.spendable.v === 0n && paAfter?.receiving.v === 0n);
+  check("recover advanced alice's clawback nonce", (await clawbackNonce(pClient, pToken, A)) === 1);
+  check("recover advanced carol's credit sequence", (await seqOf(C)) === cSeqBefore + 1);
+  const pcState = await expectSync("carol", pcEngine);
+  check(
+    "carol: credited with the spender transfer + alice's whole balance",
+    pcState?.receiving.v === PSPEND + TOTAL,
+    String(pcState?.receiving.v),
+  );
+
+  const pEvents = (await fetchEvents(pClient, { startLedger: pFromLedger })).events;
+  const evRec = pEvents.find((e) => e.type === "recovered");
+  check(
+    "recovered event carries the submitted payload",
+    evRec?.from === A && evRec?.to === C && evRec?.vTilde === rw.payload.vTilde && evRec?.sigma === rw.payload.sigma &&
+      evRec?.rAudR === rw.payload.rAudR,
+  );
+  check("auditor: recovered event decrypts to the moved total", evRec && auditRecovered(kSecret, evRec).amount === TOTAL);
+  await pAuditor.sync();
+  const audA = await pAuditor.account(A);
+  check("auditor: alice's standing openings reset to (0, 0)", audA?.spendable?.v === 0n && audA?.receiving?.v === 0n);
+  const audC = await pAuditor.openingsForProof(C).catch((e) => e);
+  check(
+    "auditor: carol's openings re-commit to chain after the recovery",
+    audC?.receiving?.v === PSPEND + TOTAL,
+    String(audC?.message ?? ""),
+  );
+
+  // The source commitments are gone: the same proof moves nothing twice.
+  await expectContractError("replaying the recovery rejected (3506)", 3506, () =>
+    recover(pClient, adminSigner, pToken, A, C, rw, rProof.proof, ADMIN, { auth: [approver] }),
+  );
+
+  // Carol opens the recovered balance as an incoming transfer and spends it.
+  await step("merge carol", () => submitMerge(pClient, cSigner, C));
+  const pcOpen = (await expectSync("carol", pcEngine)) && (await pcEngine.spendableForProof());
+  const pcw = buildWithdrawWitness({ keys: pcKeys, v: pcOpen.v, r: pcOpen.r, amount: TOTAL, kAudS: kAud });
+  const pcwProof = await provers.withdraw.prove(pcw.inputs);
+  await step("carol withdraws the recovered balance", () =>
+    submitWithdraw(pClient, cSigner, C, C, TOTAL, pcw, pcwProof.proof),
+  );
+
+  console.log("\npermissioned config:");
+  await expectContractError("changing the designated auditor rejected (3609)", 3609, () =>
+    setPermissionedConfig(pClient, adminSigner, pToken, { auditorId: 1, approver: APPROVER }, ADMIN),
+  );
+  await expectContractError("dropping the eligibility gate rejected (3612)", 3612, () =>
+    setComplianceConfig(pClient, adminSigner, pToken, { policy: null, sacPassthrough: false }, ADMIN),
+  );
+  await step("set_permissioned_config (approver None)", () =>
+    setPermissionedConfig(pClient, adminSigner, pToken, { auditorId: 0, approver: null }, ADMIN),
+  );
+  const pNoGate = await readPermissionedConfig(pClient, pToken);
+  check("permissioned_config read back without an approver", pNoGate?.auditorId === 0 && pNoGate?.approver === null);
+  const bSeq = await seqOf(B);
+  await step("deposit with the gate disabled needs no approval", () => submitDeposit(pClient, bSigner, B, B, 1n));
+  check("… and advances no credit sequence", (await seqOf(B)) === bSeq);
+  await expectContractError("recover without a configured approver rejected (3613)", 3613, () =>
+    recover(pClient, adminSigner, pToken, A, C, rw, rProof.proof, ADMIN),
+  );
+  const pCfgEvs = (await fetchEvents(pClient, { startLedger: pFromLedger })).events.filter(
+    (e) => e.type === "permissioned_config_changed",
+  );
+  check(
+    "permissioned_config_changed: Some(approver) from the constructor, omitted approver → null",
+    pCfgEvs.length === 2 && pCfgEvs[0].approver === APPROVER && pCfgEvs[0].auditorId === 0 &&
+      pCfgEvs[1].approver === null && pCfgEvs[1].auditorId === 0,
+    JSON.stringify(pCfgEvs.map((e) => ({ auditorId: e.auditorId, approver: e.approver }))),
+  );
 } catch (e) {
   // A failed step already recorded its failure; the rest depends on it.
   // Anything else (witness build, prove, a sync or event read outside a step)

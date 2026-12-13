@@ -3,8 +3,9 @@
 TypeScript SDK for confidential tokens on Stellar. It builds circuit
 witnesses, generates and verifies UltraHonk zero-knowledge proofs in the
 client, submits operations to the Soroban contracts, reconstructs
-confidential balances from chain events, and implements two compliance
-channels: auditor decryption and off-chain selective disclosure.
+confidential balances from chain events, and implements the compliance side:
+auditor decryption, clawback and recovery proofs, the permissioned profile's
+approval gate, and off-chain selective disclosure.
 
 The SDK's cryptography is the off-chain mirror of the on-chain Noir circuits —
 every generator, domain tag, and derivation matches the circuit library
@@ -16,19 +17,22 @@ exactly, validated by executing the real circuits in the test suite.
   (`@zkpassport/poseidon2` raw permutation), with generators, domain tags, and
   derivations matching the Noir circuit library exactly.
 - **witness** — per-circuit input builders (register / withdraw / transfer /
-  set_spender / spender_transfer, plus the two disclosure circuits), mirroring
-  each circuit's public-input order.
+  set_spender / spender_transfer, the compliance circuits clawback / recover,
+  plus the two disclosure circuits), mirroring each circuit's public-input
+  order.
 - **proving** — UltraHonk via `bb.js` with a **keccak transcript** (required:
   the on-chain verifier uses keccak256 Fiat–Shamir); non-ZK for the on-chain
   circuits, ZK for the off-chain disclosure circuits.
 - **chain** — RPC client, `{payload, proof}` XDR envelopes, operation
-  submitters, and event ingestion, with an optional indexer as a second event
-  source.
+  submitters, admin calls, the permissioned profile's approval gate, and event
+  ingestion, with an optional indexer as a second event source.
 - **state** — balance reconstruction from chain events with local persistence
   and an on-chain consistency check; the spender-side wallet, which reads a
   delegation's allowance from its on-chain entry.
 - **auditor** — decrypts the auditor ciphertexts emitted by withdrawals,
-  transfers, `set_spender` and spender transfers.
+  transfers, `set_spender`, spender transfers and recoveries, and keeps each
+  account's standing openings across events (`AuditorEngine`), which is what a
+  clawback or recovery proof is built from.
 - **disclosure** — the off-chain selective-disclosure protocol: witness
   building and proving on the holder side; the full receiver protocol (event
   resolution via RPC, on-chain key lookup, VK pinning, decryption) on the
@@ -37,7 +41,7 @@ exactly, validated by executing the real circuits in the test suite.
 ## Coverage
 
 Declared per `stellar-confidential`
-[docs/sdk/requirements.md#conformance-and-versioning](https://github.com/OpenZeppelin/stellar-contracts/blob/v0.8.0/packages/confidential/docs/sdk/requirements.md#conformance-and-versioning):
+[docs/sdk/requirements.md#conformance-and-versioning](https://github.com/OpenZeppelin/stellar-contracts/blob/v0.9.0-rc.1/packages/confidential/docs/sdk/requirements.md#conformance-and-versioning):
 partial coverage is conformant only if it is stated.
 
 **Implemented**
@@ -45,7 +49,10 @@ partial coverage is conformant only if it is stated.
 - **Holder role, for the Register, Withdraw, Transfer and SetSpender
   circuits**: witness assembly, proving, and submission, plus the proofless
   `revoke_spender`. The primitive fixtures and circuit-execution parity (with
-  tamper rejection) are tested against the real compiled circuits.
+  tamper rejection) are tested against the real compiled circuits. The
+  spendable blinding is witnessed as two limbs, so a balance whose folded
+  blinding lands in `[r, p)` is spendable like any other; the limb split has
+  its own vector (`test/vectors/folded_blinding_limbs.json`).
 - **Spender role, for the SpenderTransfer circuit**: witness assembly,
   proving, and submission, and the spender-side wallet (`SpenderWallet`). It
   recovers `dvk` from the delegation entry's escrow, opens the allowance, and
@@ -56,11 +63,27 @@ partial coverage is conformant only if it is stated.
   same entry through `StateEngine.delegation()`.
 - **Holder wallet state**: replay of every event that changes a balance,
   including those a holder cannot prove (merges, `revoke_spender`,
-  `set_spender`, `spender_transfer` credits, `clawback`). Every sync ends
-  with an on-chain consistency check. The check before a proof is
+  `set_spender`, `spender_transfer` credits, `clawback`, and `recovered` on
+  either side). Every sync ends with an on-chain consistency check. The check
+  before a proof is
   `StateEngine.spendableForProof()`: the witness builders take a raw `(v, r)`
   and cannot check it, so an integrator must take the spendable opening from
   `spendableForProof()`.
+- **Auditor role, for the Clawback and Recover circuits**: single-event
+  decryption of every auditor channel, and the stateful auditor of
+  `docs/sdk/auditor-client.md` (`AuditorEngine`). It keeps the standing
+  openings of every account registered under its `auditor_id`, folds
+  `revoke_spender` from the delegation's recorded opening, and marks an
+  opening unavailable instead of carrying a stale one. It builds the clawback
+  and recover witnesses only from openings it has just checked against the
+  on-chain commitments, with the account's current clawback nonce. After a key
+  rotation it takes every secret held for the id and picks the one that
+  decrypts each event.
+- **Permissioned profile**: the approval gate (the argument tuples the
+  approver signs, a strict decode of what an authorization entry covers,
+  detached approvals, and submission with the approver's authorization
+  attached), `set_permissioned_config`, the `permissioned_config` and
+  `credit_sequence` reads, and `recover`.
 - **Selective disclosure**: D-recipient and D-sender, on `Transfer` and
   `SpenderTransfer` events. Only the spender can make a D-sender disclosure of
   a SpenderTransfer; the owner cannot. The circuits are built here from
@@ -68,15 +91,15 @@ partial coverage is conformant only if it is stated.
 
 **Not implemented.** The SDK makes no conformance claim for:
 
-- Clawback proving and the stateful auditor of `docs/sdk/auditor-client.md`
-  (the auditor role). `auditor/` decrypts single events only. That covers every
-  channel of withdraw, transfer, `set_spender` and spender-transfer events,
-  but it keeps no openings across events, so it cannot fold a
-  `revoke_spender`.
 - D-auditor, D-balance and aggregate disclosures.
+- An approver that is a contract account: `approvalSigner` and
+  `signApprovalEntry` sign with a classic account key. A contract approver
+  can still be plugged in as a custom `AuthSigner`.
+- Deploying the permissioned token: the upstream factory deploys the
+  compliant token only.
 
-**Known gaps in the holder and spender roles.** Each of these MUST-level
-requirements is still open:
+**Known gaps in the holder, spender and auditor roles.** Each of these
+MUST-level requirements is still open:
 
 - No on-chain verification-key identity check before submitting a proof, for
   any circuit (`docs/sdk/proving.md#verification-key-identity`).
@@ -86,8 +109,6 @@ requirements is still open:
 - Same-ledger event order is not guaranteed: indexer rows carry no
   `tx_application_order`.
 - No warning when the client has not synced within the retention window.
-- An `r` in `[r, p)` is reduced silently instead of being reported as
-  unspendable.
 - The signer-root obligations of `docs/sdk/key-derivation.md#signer-roots`
   (verify the signature, obtain it twice, never persist it) are left to the
   caller.
@@ -100,7 +121,7 @@ value below against `circuits/manifest.json` and `package.json`.
 
 | Component | Version |
 |:---|:---|
-| Protocol | `stellar-confidential` 0.8.0 (stellar-contracts `v0.8.0`, `ddc327e`) |
+| Protocol | `stellar-confidential` at stellar-contracts `v0.9.0-rc.1` (`1f88887`), a release candidate: the crate's Cargo version at that commit is still 0.8.0 |
 | Circuits / VKs compiled with | nargo `1.0.0-beta.11` |
 | Prover (VKs reproduced with) | `bb` / `@aztec/bb.js` `0.87.0` — keep exact; the on-chain verifier is audited against it |
 | Witness solver | `@noir-lang/noir_js` `1.0.0-beta.11` |
@@ -134,7 +155,7 @@ indexer and skips itself unless `CTD_INDEXER_URL` and `CTD_TOKEN` are set.
 
 | Path | Contents |
 |:---|:---|
-| `circuits/<name>.json` | Compiled ACIR for the register / withdraw / transfer / set_spender / spender_transfer / clawback circuits, from `stellar-confidential`. |
+| `circuits/<name>.json` | Compiled ACIR for the register / withdraw / transfer / set_spender / spender_transfer / clawback / recover circuits, from `stellar-confidential` (`pnpm exec tsx scripts/vendor-circuits.mjs <tag>` re-vendors them). |
 | `circuits/vks/*.vk.bin` | Verification keys, as registered with the on-chain verifier contract. |
 | `circuits/disclosure/` | Compiled disclosure circuits and their pinned verification keys. |
 | `circuits/disclosure/noir/` | Noir source of the disclosure circuits. Upstream specifies them but ships no implementation, so they are built here (`pnpm exec tsx scripts/build-disclosure.mjs`) against upstream's circuit library. |
@@ -195,6 +216,8 @@ source:
   It is not recoverable from that event alone: every merge, `revoke_spender`
   and `clawback` after the checkpoint is folded on top of it.
 - The receiving balance is a running sum since the last merge or clawback.
+- A `recovered` event (permissioned profile) credits its `to` like an
+  incoming transfer and resets its `from` to zero on both sides.
 - With the RPC only, any of those accumulating events that ages out before
   you sync takes its opening with it — an incoming credit, or a
   `revoke_spender` whose `a_tilde` and salt survive nowhere else once the
@@ -231,6 +254,117 @@ Every spender transfer keys its pads and its ephemeral scalar by a fresh
 replacement salt `σ_a'`, which the builder samples per attempt. The circuit
 rejects only `σ_a' = σ_a`, so a caller that passes `sigmaANew` explicitly
 takes on never repeating it over the delegation's life.
+
+### Auditor side
+
+The auditor of an account holds the secret `k` behind the account's
+`auditor_id`. Each event opens one thing to it: a withdraw, transfer or
+`set_spender` escrows the sender's new spendable opening, and a transfer
+received escrows the credited amount with its blinding. `AuditorEngine`
+replays those events for every account registered under its id and adds them
+up into the two openings that stand on-chain now, `C_spend` and `C_receive`.
+
+An opening the auditor cannot know is `null`, never a guess. That happens to
+the spendable side after a `revoke_spender` of a delegation whose `set_spender`
+it never decrypted, and to either side when an event was encrypted to a key it
+does not hold. The spendable side comes back at the account's next checkpoint,
+the receiving side at its next merge, clawback or recovery.
+
+`openingsForProof(account)` re-commits both openings against the chain and
+throws if either does not match. `clawbackWitness` and `recoverWitness` go
+through it, so a proof is only ever built from verified openings. The state
+holds openings and no key; it is persisted through the `AuditorStore` you
+pass, and `serializeAuditorState` gives the JSON to store.
+
+## Permissioned deployments
+
+The permissioned profile is the upstream configuration for regulated assets.
+The actors, on one token:
+
+- **Holders** register only under the token's one *designated auditor*.
+- The **compliance service** holds that auditor key, so it can decrypt every
+  operation. It can also be the **approver**: an address whose signature
+  deposits and transfers need on top of the holder's own.
+- The **operator** holds the admin roles: freeze, config, clawback, recover.
+
+An example. Alice deposits 2 000 000 into her own account. Her client
+simulates `deposit(alice, alice, 2000000)`; the contract asks the approver to
+authorize `(alice, alice, 2000000, 0)`, the last value being the number of
+credits settled into Alice so far. The approver signs that entry, the client
+attaches it, and the deposit settles. Alice's credit sequence is now 1, so
+the same signature cannot cover a second deposit.
+
+```ts
+const config = await readPermissionedConfig(client, token); // { auditorId, approver }
+
+// Approver key in the same process (tests, a single-operator setup):
+const approver = approvalSigner({
+  secret: APPROVER_SECRET,
+  token,
+  approve: (a) => a.operation === "deposit" && a.amount <= LIMIT,
+});
+await submitDeposit(client, aliceSigner, alice, alice, 2_000_000n, { auth: [approver] });
+```
+
+In production the approver is a separate service. The holder's client hands
+it the authorization entry simulation recorded, and attaches what comes back:
+
+```ts
+// holder
+const remoteApprover: AuthSigner = {
+  address: config.approver,
+  authorize: async (entry, validUntilLedger) =>
+    xdr.SorobanAuthorizationEntry.fromXDR(
+      await askApprover(entry.toXDR("base64"), validUntilLedger), // your transport
+      "base64",
+    ),
+};
+await submitTransfer(client, signer, from, to, witness, proof, { auth: [remoteApprover] });
+
+// approver service, per request
+const a = describeApproval(entry); // throws unless it can describe the whole entry
+if (a.token !== token || a.operation !== "confidential_transfer") throw new Error("refused");
+const { amount } = auditTransferRecipientChannel(k, a.payload); // apply the rules to it
+return signApprovalEntry(entry, APPROVER_SECRET, expiryLedger, networkPassphrase);
+```
+
+`describeApproval` is the service's trust boundary. It decodes the entry,
+re-encodes what it decoded and rejects any difference, so the service never
+signs a field it was not shown, and it rejects a payload whose points are not
+on the curve before the auditor key touches them. The amount comes from the
+payload's recipient-auditor ciphertexts, which the proof will bind: a payload
+that lies about it cannot settle. A service can also issue an approval ahead
+of time from the operation's public data (`buildApprovalEntry` with one of the
+`*ApprovalArgs` tuples), which the holder attaches with `presignedApproval`.
+
+`deposit`, `confidential_transfer`, `confidential_transfer_from` and `recover`
+need the approval. Register, merge, withdraw, `set_spender` and
+`revoke_spender` do not, so a holder can always exit. Without a signer for the
+approver, a gated submitter throws `MissingAuthorizationError` before anything
+is sent. The approver must not be a party to the operation it approves, and
+its key belongs in separate custody from the auditor key and the admin roles.
+
+**Recovery.** A holder who lost their spending key registers a new account,
+and the operator moves the old balance into it without revealing the amount:
+
+1. The operator freezes the old account and runs `forceRevokeSpender` for each
+   of its delegations, so no allowance stays behind in escrow.
+2. The designated auditor builds the proof from its own replay:
+   `auditor.recoverWitness({ from, to })`.
+3. The operator submits `recover(...)` with the approver's authorization. The
+   approver cannot be the operator, so two parties sign.
+
+The new account is credited as by an incoming transfer and its owner merges
+and spends as usual. The old account restarts at zero.
+
+**Clawback** works the same way on any token that enables it:
+`auditor.clawbackWitness({ account, amount, destination })`, then the operator
+submits `clawback(...)` with the same amount and destination. The proof is
+bound to both and to the account's clawback nonce, so it executes once. Its
+witness includes the auditor's secret key and the on-chain verifier accepts
+only non-zero-knowledge proofs; the upstream permissioned-token example says
+not to use `clawback` on a public network before the verifier accepts
+zero-knowledge proofs.
 
 ## License
 

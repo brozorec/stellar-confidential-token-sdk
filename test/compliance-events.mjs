@@ -103,6 +103,55 @@ check("unknown symbol → null", buildConfidentialEvent("definitely_not_an_event
   );
 }
 
+// permissioned_config() return value and its event (permissioned profile).
+// The struct writes `approver: None` as Void and is decoded strictly; the
+// event omits it.
+{
+  const { xdr, Keypair, Address } = await import("@stellar/stellar-sdk");
+  const APPROVER = Keypair.random().publicKey();
+  const { decodePermissionedConfig } = await import("../src/chain/events.ts");
+  const map = (fields) =>
+    xdr.ScVal.scvMap(
+      Object.keys(fields).sort().map((k) => new xdr.ScMapEntry({ key: xdr.ScVal.scvSymbol(k), val: fields[k] })),
+    );
+  const u32 = (n) => xdr.ScVal.scvU32(n);
+  const none = decodePermissionedConfig(map({ auditor_id: u32(3), approver: xdr.ScVal.scvVoid() }));
+  check("permissioned_config: approver None (Void) → null", none.auditorId === 3 && none.approver === null);
+  const some = decodePermissionedConfig(map({ auditor_id: u32(0), approver: new Address(APPROVER).toScVal() }));
+  check("permissioned_config: approver Some → address", some.auditorId === 0 && some.approver === APPROVER);
+  const throwsMissing = (val, field) => {
+    try {
+      decodePermissionedConfig(val);
+      return false;
+    } catch (e) {
+      return new RegExp(`missing.*${field}`).test(e.message);
+    }
+  };
+  check("permissioned_config: absent approver throws (rename guard)", throwsMissing(map({ auditor_id: u32(0) }), "approver"));
+  check(
+    "permissioned_config: renamed auditor_id throws",
+    throwsMissing(map({ auditor: u32(0), approver: xdr.ScVal.scvVoid() }), "auditor_id"),
+  );
+
+  check("permissioned_config_changed: in KNOWN", KNOWN.has("permissioned_config_changed"));
+  check("recovered: in KNOWN", KNOWN.has("recovered"));
+  // No account topic: the decoder must not read addr(1).
+  const noAddr = () => { throw new Error("unexpected addr()"); };
+  const accessor = (fields) => ({
+    u32: (n) => fields[n],
+    address: (n) => fields[n],
+    isNone: (n) => !(n in fields),
+  });
+  const set = buildConfidentialEvent("permissioned_config_changed", base, noAddr, accessor({ auditor_id: 2, approver: APPROVER }));
+  check(
+    "permissioned_config_changed: auditor id + approver",
+    set?.type === "permissioned_config_changed" && set.auditorId === 2 && set.approver === APPROVER,
+    JSON.stringify(set),
+  );
+  const cleared = buildConfidentialEvent("permissioned_config_changed", base, noAddr, accessor({ auditor_id: 2 }));
+  check("permissioned_config_changed: omitted approver → null", cleared?.approver === null && cleared.auditorId === 2);
+}
+
 // Indexer (Goldsky JSON) decode of None Option fields: every Void encoding,
 // including the `{ type: "void" }` form, reads as None — parity with the RPC
 // path, which would otherwise decode the same event correctly.
@@ -142,6 +191,38 @@ check("unknown symbol → null", buildConfidentialEvent("definitely_not_an_event
   }
   const some = clawback({ type: "address", value: DEST });
   check("indexer clawback destination { type: \"address\" } → address", some?.destination === DEST);
+
+  const permissioned = (approver) =>
+    parseIndexerEvent(row([{ symbol: "permissioned_config_changed" }], { auditor_id: { u32: 4 }, approver }));
+  for (const [label, none] of Object.entries(VOIDS)) {
+    const got = permissioned(none);
+    check(`indexer permissioned_config_changed approver ${label} → null`, got?.approver === null && got.auditorId === 4);
+  }
+  check(
+    "indexer permissioned_config_changed approver address",
+    permissioned({ address: DEST })?.approver === DEST,
+  );
+
+  // recovered: topics [recovered, from, to]; data is a transfer's recipient side.
+  const hex = (n, bytes) => n.toString(16).padStart(bytes * 2, "0");
+  const { H, scalarMul, pointToBytes } = await import("../src/crypto/grumpkin.ts");
+  const { bytesToHex } = await import("../src/crypto/field.ts");
+  const rE = scalarMul(5n, H);
+  const rec = parseIndexerEvent(
+    row([{ symbol: "recovered" }, { address: ACCOUNT }, { address: DEST }], {
+      r_e_point: { bytes: bytesToHex(pointToBytes(rE)) },
+      v_tilde: { bytes: hex(11n, 32) },
+      sigma: { bytes: hex(12n, 32) },
+      v_tilde_aud_r: { bytes: hex(13n, 32) },
+      r_tilde_aud_r: { bytes: hex(14n, 32) },
+    }),
+  );
+  check(
+    "indexer recovered: from/to topics and the five data fields",
+    rec?.type === "recovered" && rec.from === ACCOUNT && rec.to === DEST && rec.rE.equals(rE) &&
+      rec.vTilde === 11n && rec.sigma === 12n && rec.vAudR === 13n && rec.rAudR === 14n,
+    JSON.stringify(rec, (_k, v) => (typeof v === "bigint" ? v.toString() : v)),
+  );
 }
 
 console.log(`\ncompliance-events: ${pass} passed, ${fail} failed`);

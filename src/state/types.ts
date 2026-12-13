@@ -5,12 +5,26 @@
  * the retention caveat.
  */
 
+import { fpAdd } from "../crypto/field.js";
+
 /** A Pedersen commitment opening: `C = v·G + r·H`. */
 export interface Opening {
   /** Plaintext value (an amount for balances). */
   v: bigint;
-  /** Blinding factor (field element). */
+  /**
+   * Blinding factor, in `[0, p)` (the Grumpkin group order): after a
+   * proofless fold it is a sum mod p and can exceed the field modulus `r`.
+   */
   r: bigint;
+}
+
+/**
+ * The opening of `C_a + C_b`. Blindings accumulate mod p (the Grumpkin group
+ * order), NOT mod r: the contract folds commitments by point addition, so the
+ * sum opens to `(v_a + v_b, (r_a + r_b) mod p)`. See fpAdd.
+ */
+export function addOpening(a: Opening, b: Opening): Opening {
+  return { v: a.v + b.v, r: fpAdd(a.r, b.r) };
 }
 
 /** Reconstructed local state for one confidential account. */

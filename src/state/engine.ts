@@ -19,10 +19,14 @@
  *   - revoke_spender(me, sp)    → spendable += (v_a, r_a) from (a_tilde, salt) under dvk.
  *   - clawback(me)              → spendable = spendable + receiving − (amount, 0);
  *                                 receiving = (0, 0).
- * Blindings accumulate mod p (the Grumpkin group order) in every fold.
+ *   - recovered(_, me)          → as transfer(other, me): receiving += the moved total.
+ *   - recovered(me, _)          → spendable = receiving = (0, 0)  [restart, as at register].
+ * Blindings accumulate mod p (the Grumpkin group order) in every fold; a proof
+ * witnesses the result as two limbs, so any value in [0, p) is spendable.
  *
  * Checkpoints overwrite the spendable side, so a client that missed events
- * before the latest one still converges there. Everything else ACCUMULATES:
+ * before the latest one still converges there; so does `recovered(me, _)`, on
+ * both sides. Everything else ACCUMULATES:
  * the receiving balance is a running sum since the last merge/clawback, and
  * merge, revoke_spender and clawback after the latest checkpoint are folded on
  * top of it — so every one of those events must be replayed, in order. With
@@ -42,7 +46,6 @@
  */
 
 import { commit, ecdh, type Point } from "../crypto/grumpkin.js";
-import { fpAdd } from "../crypto/field.js";
 import { DOMAIN } from "../crypto/constants.js";
 import { addressToField } from "../crypto/address.js";
 import {
@@ -58,7 +61,7 @@ import { type ConfidentialEvent } from "../chain/events.js";
 import { hybridFetchEvents } from "../chain/event-source.js";
 import type { IndexerClient } from "../chain/indexer.js";
 import type { StateStore } from "./store.js";
-import { freshState, type AccountState, type Opening } from "./types.js";
+import { addOpening, freshState, type AccountState, type Opening } from "./types.js";
 import { DelegationUnreadableError, toAllowance, type Allowance } from "./spender.js";
 
 export interface StateEngineConfig {
@@ -85,15 +88,6 @@ export interface StateEngineConfig {
    * `"expiring"` (default `DEFAULT_EXPIRY_WARNING_LEDGERS`).
    */
   expiryWarningLedgers?: number;
-}
-
-/**
- * The opening of `C_a + C_b`. Blindings accumulate mod p (the Grumpkin group
- * order), NOT mod r: the contract folds commitments by point addition, so the
- * sum opens to `(v_a + v_b, (r_a + r_b) mod p)`. See fpAdd.
- */
-function addOpening(a: Opening, b: Opening): Opening {
-  return { v: a.v + b.v, r: fpAdd(a.r, b.r) };
 }
 
 /** Result of re-committing the local openings against the on-chain points. */
@@ -272,6 +266,16 @@ export class StateEngine {
           });
           state.receiving = { v: 0n, r: 0n };
         }
+        break;
+      case "recovered":
+        // compliance/storage.rs::recover: `from` is reset to the identity on
+        // both sides; `to` gets C_receive += C_transfer, which it opens as a
+        // transfer received. The contract rejects from == to.
+        if (ev.from === me) {
+          state.spendable = { v: 0n, r: 0n };
+          state.receiving = { v: 0n, r: 0n };
+        }
+        if (ev.to === me) this.credit(state, this.decryptIncoming(ev.rE, ev.vTilde, ev.sigma));
         break;
     }
     state.syncedLedger = Math.max(state.syncedLedger, ev.ledger);

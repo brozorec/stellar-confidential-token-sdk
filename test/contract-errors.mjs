@@ -40,6 +40,12 @@ for (const code of [1403, 2010, 2203, 3303, 3403, 3604, 3605, 3606]) {
   check(`${code} maps`, humanizeContractError(`Error(Contract, #${code})`) === CONTRACT_ERRORS[code]);
 }
 check("3604 message mentions frozen", /frozen/i.test(CONTRACT_ERRORS[3604]));
+// v0.9.0 additions: set_spender's expiry bounds and the permissioned profile.
+for (const code of [3515, 3607, 3608, 3609, 3610, 3611, 3612, 3613]) {
+  check(`${code} maps`, humanizeContractError(`Error(Contract, #${code})`) === CONTRACT_ERRORS[code]);
+}
+check("3611 message mentions the approver", /approver/i.test(CONTRACT_ERRORS[3611]));
+check("3613 message mentions the approver", /approver/i.test(CONTRACT_ERRORS[3613]));
 check(
   "unknown contract code → generic contract message",
   humanizeContractError("Error(Contract, #9999)") === "The contract rejected the operation (error #9999).",

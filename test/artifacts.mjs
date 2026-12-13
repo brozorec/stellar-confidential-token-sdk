@@ -5,7 +5,7 @@
 // without updating the record — or a VK bin left over from an older release —
 // is a silent on-chain incompatibility. Also pins each circuit's public-input
 // arity, the count the contract's PI blob must match.
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -40,12 +40,41 @@ const present = [
 ];
 for (const f of present) ok(f in manifest.sha256, `${f}: present but not recorded in manifest.json`);
 
-// Public-input arity per circuit (withdraw/transfer grew r_tilde_aud_s in v0.8.0).
-const ARITY = { register: 6, withdraw: 16, transfer: 25, set_spender: 26, spender_transfer: 25, clawback: 11 };
+// Public-input arity per circuit (withdraw/transfer grew r_tilde_aud_s in
+// v0.8.0; recover is new in v0.9.0), and the private blinding witnesses: an
+// opening of a folded blinding takes it as two limbs (v0.9.0, `commit_folded`),
+// every other blinding stays one field.
+const ARITY = { register: 6, withdraw: 16, transfer: 25, set_spender: 26, spender_transfer: 25, clawback: 11, recover: 17 };
+const FOLDED = {
+  register: [],
+  withdraw: ["r_lo", "r_hi"],
+  transfer: ["r_lo", "r_hi"],
+  set_spender: ["r_lo", "r_hi"],
+  spender_transfer: [],
+  clawback: ["r_s_lo", "r_s_hi", "r_r_lo", "r_r_hi"],
+  recover: ["r_s_lo", "r_s_hi", "r_r_lo", "r_r_hi"],
+};
+ok(
+  JSON.stringify(Object.keys(ARITY).sort()) ===
+    JSON.stringify(readdirSync(CIRCUITS).filter((f) => f.endsWith(".json") && f !== "manifest.json").map((f) => f.slice(0, -5)).sort()),
+  "every shipped core circuit has a pinned arity",
+);
 for (const [name, n] of Object.entries(ARITY)) {
   const c = JSON.parse(readFileSync(join(CIRCUITS, `${name}.json`), "utf8"));
   const pub = c.abi.parameters.filter((p) => p.visibility === "public");
   ok(pub.length === n, `${name}: ${pub.length} public inputs, expected ${n}`);
+  const limbs = c.abi.parameters.filter((p) => p.visibility === "private" && /_(lo|hi)$/.test(p.name)).map((p) => p.name);
+  ok(
+    JSON.stringify(limbs) === JSON.stringify(FOLDED[name]),
+    `${name}: limb witnesses [${limbs}], expected [${FOLDED[name]}]`,
+  );
+  ok(
+    existsSync(join(CIRCUITS, "vks", `${name}.vk.bin`)),
+    `${name}: no circuits/vks/${name}.vk.bin`,
+  );
+  if (name === "recover") {
+    ok(pub.at(-1)?.name === "r_tilde_aud_r", `${name}: last public input is ${pub.at(-1)?.name}, expected r_tilde_aud_r`);
+  }
   if (name === "withdraw" || name === "transfer" || name === "spender_transfer") {
     ok(pub.at(-1)?.name === "r_tilde_aud_s", `${name}: last public input is ${pub.at(-1)?.name}, expected r_tilde_aud_s`);
   }

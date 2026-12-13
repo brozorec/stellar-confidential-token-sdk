@@ -15,7 +15,10 @@ import { buildWithdrawWitness } from "../src/witness/withdraw.ts";
 import { buildTransferWitness } from "../src/witness/transfer.ts";
 import { buildSetSpenderWitness } from "../src/witness/set-spender.ts";
 import { buildSpenderTransferWitness } from "../src/witness/spender-transfer.ts";
+import { buildRecoverWitness } from "../src/witness/recover.ts";
 import {
+  encodeClawbackData,
+  encodeRecoverData,
   encodeRegisterData,
   encodeWithdrawData,
   encodeTransferData,
@@ -206,6 +209,38 @@ ok(
   Buffer.from(toBytes32BE(stw.payload.sigmaANew)).equals(fieldOf(stPayload, "sigma_a_new").bytes()),
   "sigma_a_new bytes == witness value",
 );
+
+console.log("recover envelope (RecoverData { payload, proof }):");
+const rw = buildRecoverWitness({
+  token: "CCREDIB3DG3IBVUKBL7QMEK4MTPSTODR7MQ34QY4SQ5LZ5L4WFWNVNXG",
+  spendable: { v: 900n, r: randomScalar() },
+  receiving: { v: 100n, r: 0n },
+  pvkB: recipient.PVK,
+  kAudR: keys.PVK,
+});
+const rPayload = payloadOf(encodeRecoverData(rw, proof));
+ok(
+  JSON.stringify(rPayload.map().map((e) => e.key().sym().toString())) ===
+    JSON.stringify(["c_transfer", "r_e_point", "r_tilde_aud_r", "sigma", "v_tilde", "v_tilde_aud_r"]),
+  "recover payload keys sorted (6 fields, no contract-loaded input)",
+);
+ok(rPayload.map().every((e) => e.key().switch().name === "scvSymbol"), "recover payload map keys are Symbols");
+ok(
+  Buffer.from(pointToBytes(rw.payload.cTransfer)).equals(fieldOf(rPayload, "c_transfer").bytes()),
+  "c_transfer is the flat 64-byte point",
+);
+ok(
+  Buffer.from(toBytes32BE(rw.payload.vAudR)).equals(fieldOf(rPayload, "v_tilde_aud_r").bytes()),
+  "v_tilde_aud_r bytes == witness value",
+);
+
+console.log("clawback envelope (ClawbackData { proof }):");
+const cInner = xdr.ScVal.fromXDR(encodeClawbackData(proof).bytes());
+ok(
+  JSON.stringify(cInner.map().map((e) => e.key().sym().toString())) === JSON.stringify(["proof"]),
+  "clawback data carries the proof alone",
+);
+ok(cInner.map()[0].val().bytes().length === 14592, "clawback proof is 14592 bytes");
 
 console.log("Option<Address> encoding:");
 ok(optionAddr(undefined).switch().name === "scvVoid", "optionAddr(undefined) → Void");

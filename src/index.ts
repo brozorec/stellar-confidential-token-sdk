@@ -5,13 +5,16 @@
  *   - crypto/   Grumpkin + Poseidon2 + key/address derivation (parity-checked
  *               against the circuits)
  *   - witness/  per-circuit witness builders (register, withdraw, transfer,
- *               set_spender, spender_transfer, and the disclosure circuits)
+ *               set_spender, spender_transfer, the compliance circuits
+ *               clawback and recover, and the disclosure circuits)
  *   - proving/  UltraHonk proving via bb.js (keccak transcript)
- *   - chain/    RPC client, XDR payload envelopes, op submitters, event ingest
+ *   - chain/    RPC client, XDR payload envelopes, op submitters, event
+ *               ingest, admin calls, the permissioned profile's approval gate
  *   - state/    balance reconstruction with local persistence; the
  *               spender-side wallet over on-chain delegation entries
  *   - disclosure/  off-chain selective disclosure (prove + verify)
- *   - auditor/  auditor-side event decryption
+ *   - auditor/  auditor-side event decryption, and the stateful auditor that
+ *               keeps the openings a clawback or recovery proof needs
  *   - version   the version matrix (protocol release, toolchain, VK set)
  */
 
