@@ -29,7 +29,8 @@
 // moved. CI runs this as its own job, so drift reports without blocking tests.
 //
 // Vendored from OpenZeppelin/stellar-contracts commit:
-//   ddc327eb92d63709436da3a8455f641c2d5476c5  (v0.8.0, 2026-10-20)
+//   1f88887cacd8b4788226db406dbee32527293858  (v0.9.0-rc.1, 2026-12-04;
+//   byte-identical to the v0.8.0 fixtures)
 
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";

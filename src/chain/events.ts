@@ -26,7 +26,7 @@ import { xdr, Address, scValToNative, rpc } from "@stellar/stellar-sdk";
 import { fromBytesBE, toHex32 } from "../crypto/field.js";
 import { pointFromBytes, pointCoords, type Point } from "../crypto/grumpkin.js";
 import type { ChainClient } from "./client.js";
-import type { ComplianceConfig } from "./factory.js";
+import type { ComplianceConfig, PermissionedConfig } from "./factory.js";
 
 export type ConfidentialEventType =
   | "register"
@@ -38,7 +38,9 @@ export type ConfidentialEventType =
   | "spender_transfer"
   | "revoke_spender"
   | "clawback"
+  | "recovered"
   | "compliance_config_changed"
+  | "permissioned_config_changed"
   | ComplianceEventType;
 
 /**
@@ -188,9 +190,36 @@ export interface ClawbackEvent extends BaseEvent {
   destination: string | null;
 }
 
+/**
+ * `recovered` (permissioned profile, `recover`): the whole committed balance
+ * of the frozen `from` moves to `to`. `to` reads it as a transfer received,
+ * from `(rE, vTilde, sigma)`; `from` restarts at `(0, 0)` on both sides, as at
+ * registration. The auditor fields are the recipient channel of a transfer.
+ * There is no sender side: the event carries no `b_tilde`.
+ */
+export interface RecoveredEvent extends BaseEvent {
+  type: "recovered";
+  from: string;
+  to: string;
+  rE: Point;
+  vTilde: bigint;
+  sigma: bigint;
+  vAudR: bigint;
+  rAudR: bigint;
+}
+
 /** `compliance_config_changed`: no topics beyond the name; no balance effect. */
 export interface ComplianceConfigChangedEvent extends BaseEvent, ComplianceConfig {
   type: "compliance_config_changed";
+}
+
+/**
+ * `permissioned_config_changed` (permissioned profile): no topics beyond the
+ * name; no balance effect. `approver` is `null` when the approval gate is
+ * disabled.
+ */
+export interface PermissionedConfigChangedEvent extends BaseEvent, PermissionedConfig {
+  type: "permissioned_config_changed";
 }
 
 /** A compliance/policy membership event ({@link ComplianceEventType}). */
@@ -210,7 +239,9 @@ export type ConfidentialEvent =
   | SpenderTransferEvent
   | RevokeSpenderEvent
   | ClawbackEvent
+  | RecoveredEvent
   | ComplianceConfigChangedEvent
+  | PermissionedConfigChangedEvent
   | ComplianceEvent;
 
 /** The event-name symbols this client understands (topic[0]). Shared by the
@@ -225,7 +256,9 @@ export const KNOWN: ReadonlySet<string> = new Set([
   "spender_transfer",
   "revoke_spender",
   "clawback",
+  "recovered",
   "compliance_config_changed",
+  "permissioned_config_changed",
   "frozen",
   "unfrozen",
   "user_allowed",
@@ -353,9 +386,23 @@ export function buildConfidentialEvent(
         amount: data.i128("amount"),
         destination: data.isNone("destination") ? null : data.address("destination"),
       };
+    case "recovered":
+      return {
+        ...base,
+        type: "recovered",
+        from: addr(1),
+        to: addr(2),
+        rE: data.point("r_e_point"),
+        vTilde: data.field("v_tilde"),
+        sigma: data.field("sigma"),
+        vAudR: data.field("v_tilde_aud_r"),
+        rAudR: data.field("r_tilde_aud_r"),
+      };
     case "compliance_config_changed":
       // No account topic: must not go through the addr(1) branch below.
       return { ...base, type: "compliance_config_changed", ...complianceConfigFrom(data) };
+    case "permissioned_config_changed":
+      return { ...base, type: "permissioned_config_changed", ...permissionedConfigFrom(data) };
     case "frozen":
     case "unfrozen":
     case "user_allowed":
@@ -587,8 +634,41 @@ export function decodeComplianceConfig(value: xdr.ScVal): ComplianceConfig {
   return complianceConfigFrom(dataMap(value));
 }
 
-/** XDR-backed {@link EventDataAccessor} over a Map-format event's data `ScMap`. */
-function dataMap(value: xdr.ScVal): EventDataAccessor {
+/**
+ * `PermissionedConfig` from its contracttype map, shared by the event and the
+ * `permissioned_config()` read. Tolerates an absent `approver` (the event
+ * omits `None`); {@link decodePermissionedConfig} checks completeness first.
+ */
+function permissionedConfigFrom(data: EventDataAccessor): PermissionedConfig {
+  return {
+    auditorId: data.u32("auditor_id"),
+    approver: data.isNone("approver") ? null : data.address("approver"),
+  };
+}
+
+/**
+ * Decode a `PermissionedConfig` contracttype value (the `Some` payload of
+ * `permissioned_config()`). Every field must be present, as in
+ * {@link decodeComplianceConfig}: a missing key is a contract-side rename.
+ */
+export function decodePermissionedConfig(value: xdr.ScVal): PermissionedConfig {
+  const keys = (value.map() ?? []).map((e) => e.key().sym().toString());
+  const missing = ["auditor_id", "approver"].filter((k) => !keys.includes(k));
+  if (missing.length > 0) {
+    throw new Error(
+      `PermissionedConfig is missing ${missing.join(", ")} — the contract's field names ` +
+        `(${keys.join(", ")}) do not match this SDK build`,
+    );
+  }
+  return permissionedConfigFrom(dataMap(value));
+}
+
+/**
+ * XDR-backed {@link EventDataAccessor} over an `ScMap` keyed by symbols: a
+ * Map-format event's data, or any contracttype struct (`approval.ts` reads the
+ * payload an approver is asked to authorize through it).
+ */
+export function dataMap(value: xdr.ScVal): EventDataAccessor {
   const byName = new Map<string, xdr.ScVal>();
   for (const e of value.map() ?? []) byName.set(e.key().sym().toString(), e.val());
   const get = (name: string): xdr.ScVal => {

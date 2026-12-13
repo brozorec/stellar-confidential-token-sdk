@@ -5,11 +5,18 @@
  *
  * Amounts are method arguments (`i128`), not part of the proof payload; the
  * proof binds the confidential debit/credit to the same value.
+ *
+ * On a permissioned deployment with an approver, the three operations that
+ * credit a confidential account — deposit, transfer and spender transfer —
+ * also need the approver's authorization (docs/compliance.md#approval-gate).
+ * Their submitters take `opts.auth` for it (`approval.ts`); without it they
+ * throw `MissingAuthorizationError` before submitting. Register, merge,
+ * withdraw, `set_spender` and `revoke_spender` need no approval.
  */
 
 import { xdr, Address, nativeToScVal } from "@stellar/stellar-sdk";
 
-import type { ChainClient, Signer, InvokeResult } from "./client.js";
+import type { ChainClient, Signer, InvokeOptions, InvokeResult } from "./client.js";
 import {
   encodeRegisterData,
   encodeWithdrawData,
@@ -43,19 +50,24 @@ export function submitRegister(
   );
 }
 
-/** `deposit(from, to, amount)` — public → confidential, no proof. */
+/**
+ * `deposit(from, to, amount)` — public → confidential, no proof. Where an
+ * approver is set, it signs `(from, to, amount, credit_sequence(to))`.
+ */
 export function submitDeposit(
   client: ChainClient,
   signer: Signer,
   from: string,
   to: string,
   amount: bigint,
+  opts?: InvokeOptions,
 ): Promise<InvokeResult> {
   return client.invoke(
     client.cfg.contracts.token,
     "deposit",
     [addr(from), addr(to), i128(amount)],
     signer,
+    opts,
   );
 }
 
@@ -86,7 +98,11 @@ export function submitWithdraw(
   );
 }
 
-/** `confidential_transfer(from, to, data)` — confidential → confidential. */
+/**
+ * `confidential_transfer(from, to, data)` — confidential → confidential.
+ * Where an approver is set, it signs `(from, to, payload,
+ * credit_sequence(to))`.
+ */
 export function submitTransfer(
   client: ChainClient,
   signer: Signer,
@@ -94,12 +110,14 @@ export function submitTransfer(
   to: string,
   witness: TransferWitness,
   proof: Uint8Array,
+  opts?: InvokeOptions,
 ): Promise<InvokeResult> {
   return client.invoke(
     client.cfg.contracts.token,
     "confidential_transfer",
     [addr(from), addr(to), encodeTransferData(witness, proof)],
     signer,
+    opts,
   );
 }
 
@@ -109,11 +127,13 @@ export function submitTransfer(
  * `ledger ≤ liveUntilLedger`. Reverts with `DelegationAlreadyExists` (3503)
  * while any entry for the pair exists, expired or not: revoke first.
  *
- * The contract stores any `live_until_ledger`, even a past one, and the escrow
- * then sits unspendable until revoked. So this refuses one that is not after
- * `latestLedger() + 1`. The entry lands at `latestLedger() + 1` at the
- * earliest, and a spender reading it there already sees it expired
- * (`delegationStatus`).
+ * The contract rejects a `live_until_ledger` below the ledger the transaction
+ * lands in, or above the network's maximum entry lifetime, with
+ * `InvalidLiveUntilLedger` (3515). One equal to that ledger is accepted, and
+ * leaves an escrow that no later transaction can spend, only revoke. So this
+ * refuses one that is not after `latestLedger() + 1`: the entry lands at
+ * `latestLedger() + 1` at the earliest, and a spender reading it there
+ * already sees it expired (`delegationStatus`).
  *
  * @throws {Error} if `liveUntilLedger ≤ latestLedger() + 1`; nothing is
  *   submitted.
@@ -144,7 +164,10 @@ export async function submitSetSpender(
 
 /**
  * `confidential_transfer_from(spender, from, to, data)` — the spender pays
- * `to` out of `from`'s allowance. Only `spender` authorizes.
+ * `to` out of `from`'s allowance. Of the parties only `spender` authorizes.
+ * Where an approver is set, it signs `(spender, from, to, payload,
+ * credit_sequence(to))`. A permissioned deployment also holds the spender to
+ * the freeze and SAC gates, not the policy gate alone.
  */
 export function submitSpenderTransfer(
   client: ChainClient,
@@ -154,12 +177,14 @@ export function submitSpenderTransfer(
   to: string,
   witness: SpenderTransferWitness,
   proof: Uint8Array,
+  opts?: InvokeOptions,
 ): Promise<InvokeResult> {
   return client.invoke(
     client.cfg.contracts.token,
     "confidential_transfer_from",
     [addr(spender), addr(from), addr(to), encodeSpenderTransferData(witness, proof)],
     signer,
+    opts,
   );
 }
 

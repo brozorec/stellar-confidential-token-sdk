@@ -139,7 +139,20 @@ export function pointToBytes(p: Point): Uint8Array {
   return out;
 }
 
-/** Decode the on-chain 64-byte layout (all-zero → identity). */
+/**
+ * Decode the on-chain 64-byte layout (all-zero → identity). Throws unless the
+ * bytes are the identity or a canonical point ON the curve, which is what the
+ * contract itself accepts (`CryptoError` 1403).
+ *
+ * The curve check is a security boundary, not hygiene. `fromAffine` only
+ * range-checks the coordinates, and multiplying a secret scalar by an
+ * off-curve point is the invalid-curve attack: the result lies in a group the
+ * sender chose, and anything that depends on it (here, whether a decrypted
+ * amount comes out in range) leaks the scalar piece by piece. Points from
+ * chain state are valid already; a payload an approver is asked to authorize
+ * (`chain/approval.ts`) is decoded here BEFORE any proof exists, and then
+ * meets the auditor's long-term key.
+ */
 export function pointFromBytes(b: Uint8Array): Point {
   if (b.length !== 64) throw new Error(`expected 64 bytes, got ${b.length}`);
   let allZero = true;
@@ -152,5 +165,7 @@ export function pointFromBytes(b: Uint8Array): Point {
   if (allZero) return Grumpkin.ZERO;
   const x = fromBytesBE(b.subarray(0, 32));
   const y = fromBytesBE(b.subarray(32, 64));
-  return Grumpkin.fromAffine({ x, y });
+  const p = Grumpkin.fromAffine({ x, y });
+  p.assertValidity();
+  return p;
 }

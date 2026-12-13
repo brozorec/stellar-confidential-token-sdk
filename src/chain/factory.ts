@@ -1,13 +1,16 @@
 /**
  * Token-factory deploy helpers (advanced mode), for the upstream
- * `examples/confidential/factory` (stellar-contracts v0.8.0).
+ * `examples/confidential/factory` (stellar-contracts v0.9.0-rc.1).
  *
  * The factory deploys the compliant token (`examples/confidential/
  * compliant-token`) and the allowlist policy (`examples/confidential/
  * allowlist-policy`) from WASM already uploaded on-chain — the hashes are
  * pinned in its constructor `(token_wasm_hash, allowlist_wasm_hash)`. The
  * browser only INVOKES these methods; it never installs WASM. The verifier and
- * auditor registries are passed per deployment, since tokens share them.
+ * auditor registries are passed per deployment, since tokens share them. The
+ * factory deploys the compliant token only: the permissioned token
+ * (`examples/confidential/permissioned-token`) takes other constructor
+ * arguments and is deployed directly.
  *
  * Each deployed address is `sha256(xdr((constructor args, salt)))` in the
  * factory's namespace, so a configuration's address is bound to its
@@ -43,6 +46,26 @@ export const optionAddr = (a: string | null | undefined): xdr.ScVal =>
 export interface ComplianceConfig {
   policy: string | null;
   sacPassthrough: boolean;
+}
+
+/**
+ * `stellar_confidential::compliance::PermissionedConfig`: the configuration of
+ * the permissioned profile (docs/compliance.md#permissioned-profile), stored
+ * beside the {@link ComplianceConfig}. Decoded by `decodePermissionedConfig`
+ * (events.ts).
+ */
+export interface PermissionedConfig {
+  /**
+   * The designated auditor: the only `auditor_id` an account of this token may
+   * register under. Fixed by the first `set_permissioned_config`.
+   */
+  auditorId: number;
+  /**
+   * The address whose authorization deposits, transfers and recoveries
+   * additionally require (`approval.ts`), or `null`: no approval gate, and no
+   * recovery.
+   */
+  approver: string | null;
 }
 
 /** `ComplianceConfig` as its contracttype ScMap (`policy: None` → Void). */

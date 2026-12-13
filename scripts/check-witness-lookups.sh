@@ -5,15 +5,16 @@
 #   scripts/check-witness-lookups.sh [artifact.json ...]
 #
 # Defaults to every circuit artifact this package ships. Port of upstream's
-# packages/confidential/circuits/scripts/check_witness_lookups.sh (v0.8.0),
-# taking artifact paths instead of compiling a workspace.
+# packages/confidential/circuits/scripts/check_witness_lookups.sh
+# (v0.9.0-rc.1), taking artifact paths instead of compiling a workspace.
 #
 # Proofs are generated without ZK, so `lookup_read_counts` and
 # `lookup_read_tags` are committed in the clear and every lookup whose table
 # row depends on a witness exposes that row. bb lowers MULTI_SCALAR_MUL to its
 # fixed-base lookup tables whenever a base point is an ACIR constant equal to
-# one of its precomputed generators, which `G` and `H` are; `commit` and
-# `scalar_mul` in the circuit library pass them as witnesses to prevent that.
+# one of its precomputed generators, which `G` and `H` are; `commit`,
+# `commit_folded` and `scalar_mul` in the circuit library pass them as
+# witnesses to prevent that.
 # This script inspects the compiled ACIR for the two ways that can regress: a
 # blackbox outside the plookup-free set below, or a MULTI_SCALAR_MUL base
 # point with a constant coordinate.

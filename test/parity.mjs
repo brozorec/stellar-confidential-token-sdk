@@ -14,8 +14,9 @@ import { Noir } from "@noir-lang/noir_js";
 
 import { deriveKeys } from "../src/crypto/keys.ts";
 import { addressToField } from "../src/crypto/address.ts";
-import { G, commit, scalarMul } from "../src/crypto/grumpkin.ts";
-import { randomScalar } from "../src/crypto/field.ts";
+import { G, H, commit, scalarMul } from "../src/crypto/grumpkin.ts";
+import { randomScalar, toHex32 } from "../src/crypto/field.ts";
+import { FP_MODULUS, FR_MODULUS } from "../src/crypto/constants.ts";
 import { deriveAllowR } from "../src/crypto/poseidon2.ts";
 import { fieldIn, pointIn } from "../src/witness/common.ts";
 import { buildRegisterWitness } from "../src/witness/register.ts";
@@ -23,6 +24,9 @@ import { buildWithdrawWitness } from "../src/witness/withdraw.ts";
 import { buildTransferWitness } from "../src/witness/transfer.ts";
 import { buildSetSpenderWitness } from "../src/witness/set-spender.ts";
 import { buildSpenderTransferWitness } from "../src/witness/spender-transfer.ts";
+import { buildClawbackWitness } from "../src/witness/clawback.ts";
+import { buildRecoverWitness } from "../src/witness/recover.ts";
+import { auditRecovered } from "../src/auditor/decrypt.ts";
 import { recoverEscrowedDvk } from "../src/crypto/delegation.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -66,6 +70,17 @@ const withdrawNoir = new Noir(circuit("withdraw"));
 const transferNoir = new Noir(circuit("transfer"));
 const setSpenderNoir = new Noir(circuit("set_spender"));
 const spenderTransferNoir = new Noir(circuit("spender_transfer"));
+const clawbackNoir = new Noir(circuit("clawback"));
+const recoverNoir = new Noir(circuit("recover"));
+
+// Folded blindings (v0.9.0): the current C_spend is opened through
+// `commit_folded`, so a blinding in [r, p) — which no single Field encodes —
+// must solve. r + 4 and p − 1 are the two upstream proves with bb.
+const FOLDED = [
+  ["r + 4", FR_MODULUS + 4n],
+  ["p − 1", FP_MODULUS - 1n],
+  ["an unreduced sum above p", FP_MODULUS + FR_MODULUS - 5n],
+];
 
 console.log("register:");
 await expectOk("SDK Y/PVK satisfy the circuit", async () => {
@@ -112,6 +127,24 @@ await expectReject("tampered r_tilde_aud_s rejected", async () => {
   await withdrawNoir.execute({ ...inputs, r_tilde_aud_s: inputs.b_tilde_aud_s });
 });
 
+for (const [label, r] of FOLDED) {
+  await expectOk(`withdraw from a folded blinding (${label})`, async () => {
+    const keys = deriveKeys(randomScalar(), addrF);
+    const { inputs } = buildWithdrawWitness({ keys, v: 1000n, r, amount: 400n, kAudS: auditorKey() });
+    await withdrawNoir.execute(inputs);
+  });
+}
+// The limbs are bound to C_spend (W3): another blinding's limbs must fail.
+await expectReject("withdraw with the limbs of another blinding rejected", async () => {
+  const keys = deriveKeys(randomScalar(), addrF);
+  const { inputs } = buildWithdrawWitness({ keys, v: 1000n, r: FR_MODULUS + 4n, amount: 400n, kAudS: auditorKey() });
+  await withdrawNoir.execute({ ...inputs, r_lo: toHex32(BigInt(inputs.r_lo) + 1n) });
+});
+// Not exercised here: a limb of 128 bits or more panics the ACVM wasm solver
+// (it does not return an error), and the limbs of x + p solve but fail at
+// verification. folded-limbs.mjs pins that the SDK emits neither; prove.mjs
+// checks bb's verdict on both encodings.
+
 console.log("transfer:");
 await expectOk("dual-auditor transfer (v=1000, v_tx=250)", async () => {
   const sender = deriveKeys(randomScalar(), addrF);
@@ -155,6 +188,17 @@ await expectReject("tampered r_tilde_aud_s rejected", async () => {
   });
   await transferNoir.execute({ ...inputs, r_tilde_aud_s: "0xbeef" });
 });
+
+for (const [label, r] of FOLDED) {
+  await expectOk(`transfer from a folded blinding (${label})`, async () => {
+    const sender = deriveKeys(randomScalar(), addrF);
+    const { inputs } = buildTransferWitness({
+      keys: sender, v: 1000n, r, amount: 250n,
+      pvkB: deriveKeys(randomScalar(), addrF).PVK, kAudR: auditorKey(), kAudS: auditorKey(),
+    });
+    await transferNoir.execute(inputs);
+  });
+}
 
 // A spender is a registered account on the same token; its address is op_i.
 const SPENDER = "GBPRIMWXMQQZGAP5YJLHTFSOLAOEYKUAJYH4A7ORYAAVIVBHTRWYZWFH";
@@ -207,6 +251,12 @@ await expectReject("tampered v_tilde_aud_s rejected", async () => {
   const { inputs } = setSpender().w;
   await setSpenderNoir.execute({ ...inputs, v_tilde_aud_s: "0xdead" });
 });
+
+for (const [label, r] of FOLDED) {
+  await expectOk(`set_spender from a folded blinding (${label})`, async () => {
+    await setSpenderNoir.execute(setSpender({ r }).w.inputs);
+  });
+}
 
 console.log("spender_transfer:");
 // The spender's witness is built from what IT can recover: dvk from the
@@ -320,6 +370,135 @@ await expectReject("tampered a_tilde_aud_s rejected", async () => {
 await expectReject("tampered r_tilde_aud_r rejected", async () => {
   const { inputs } = spenderTransfer();
   await spenderTransferNoir.execute({ ...inputs, r_tilde_aud_r: inputs.r_tilde_aud_s });
+});
+
+// ---------------------------------------------------------------------------
+// Compliance circuits, proven by the auditor role.
+// ---------------------------------------------------------------------------
+
+const DEST = "GBPRIMWXMQQZGAP5YJLHTFSOLAOEYKUAJYH4A7ORYAAVIVBHTRWYZWFH";
+const kSecret = randomScalar();
+const clawbackOf = (overrides = {}) =>
+  buildClawbackWitness({
+    k: kSecret,
+    token: TOKEN,
+    account: ACCOUNT,
+    spendable: { v: 900n, r: randomScalar() },
+    receiving: { v: 100n, r: randomScalar() },
+    amount: 250n,
+    destination: null,
+    nonce: 0,
+    ...overrides,
+  });
+
+console.log("clawback:");
+await expectOk("partial seizure (v_s=900, v_r=100, alpha=250)", async () => {
+  const w = clawbackOf();
+  await clawbackNoir.execute(w.inputs);
+  if (!w.kAud.equals(scalarMul(kSecret, H))) throw new Error("kAud != k·H");
+  if (w.next.v !== 750n) throw new Error("next.v != v_s + v_r − alpha");
+});
+await expectOk("seize everything (alpha = v_s + v_r)", async () => {
+  await clawbackNoir.execute(clawbackOf({ amount: 1000n }).inputs);
+});
+// C_receive = O whenever nothing is pending; a deposit-only account has
+// blinding 0 on both sides. Both must open with value and limbs 0.
+await expectOk("nothing pending (C_receive = O) and zero blinding", async () => {
+  await clawbackNoir.execute(
+    clawbackOf({ spendable: { v: 1000n, r: 0n }, receiving: { v: 0n, r: 0n } }).inputs,
+  );
+});
+for (const [label, r] of FOLDED) {
+  await expectOk(`both openings folded (${label})`, async () => {
+    await clawbackNoir.execute(clawbackOf({ spendable: { v: 900n, r }, receiving: { v: 100n, r } }).inputs);
+  });
+}
+await expectOk("with a destination and a later nonce", async () => {
+  await clawbackNoir.execute(clawbackOf({ destination: DEST, nonce: 7 }).inputs);
+});
+await expectReject("over-seizure rejected by the builder", async () => {
+  clawbackOf({ amount: 1001n });
+});
+await expectReject("zero amount rejected by the builder", async () => {
+  clawbackOf({ amount: 0n });
+});
+// CB4 in-circuit: alpha > v_s + v_r drives the remainder out of range.
+await expectReject("over-seizure rejected by the circuit (CB4)", async () => {
+  await clawbackNoir.execute({ ...clawbackOf().inputs, alpha: fieldIn(1001n) });
+});
+// CB1: the openings alone are not a secret; the prover must hold k.
+await expectReject("another secret than the registry key's rejected (CB1)", async () => {
+  await clawbackNoir.execute({ ...clawbackOf().inputs, k_aud: fieldIn(randomScalar()) });
+});
+await expectReject("wrong spendable value rejected (CB2)", async () => {
+  await clawbackNoir.execute({ ...clawbackOf().inputs, v_s: fieldIn(901n) });
+});
+await expectReject("wrong receiving limb rejected (CB3)", async () => {
+  const { inputs } = clawbackOf();
+  await clawbackNoir.execute({ ...inputs, r_r_hi: toHex32(BigInt(inputs.r_r_hi) ^ 1n) });
+});
+// No negative case for _acct_f / _dest_f / _nonce / addr_f: no gate reads
+// them, so witness solving accepts any value. Their binding is the proof
+// transcript, checked in prove.mjs and on-chain.
+
+const recoverOf = (overrides = {}) => {
+  const recipient = deriveKeys(randomScalar(), addrF);
+  const w = buildRecoverWitness({
+    token: TOKEN,
+    spendable: { v: 900n, r: randomScalar() },
+    receiving: { v: 100n, r: randomScalar() },
+    pvkB: recipient.PVK,
+    kAudR: scalarMul(kSecret, H),
+    ...overrides,
+  });
+  return { recipient, w };
+};
+
+console.log("recover:");
+await expectOk("whole balance re-committed for the recipient (900 + 100)", async () => {
+  const { w } = recoverOf();
+  await recoverNoir.execute(w.inputs);
+  if (w.recipientView.vTransfer !== 1000n) throw new Error("moved total != v_s + v_r");
+  if (!commit(1000n, w.recipientView.rTransfer).equals(w.payload.cTransfer)) {
+    throw new Error("(total, r_transfer) does not open C_transfer");
+  }
+});
+await expectOk("the recipient's auditor opens C_transfer from the payload", async () => {
+  const { w } = recoverOf();
+  const a = auditRecovered(kSecret, w.payload);
+  if (a.amount !== 1000n || !commit(a.amount, a.rTransfer).equals(w.payload.cTransfer)) {
+    throw new Error("auditor channel does not open C_transfer");
+  }
+});
+await expectOk("an empty account recovers as zero", async () => {
+  await recoverNoir.execute(recoverOf({ spendable: { v: 0n, r: 0n }, receiving: { v: 0n, r: 0n } }).w.inputs);
+});
+for (const [label, r] of FOLDED) {
+  await expectOk(`both source openings folded (${label})`, async () => {
+    await recoverNoir.execute(recoverOf({ spendable: { v: 900n, r }, receiving: { v: 100n, r } }).w.inputs);
+  });
+}
+await expectReject("r_e = 0 rejected by the builder", async () => {
+  recoverOf({ rE: 0n });
+});
+// RV7: C_transfer must hold exactly v_s + v_r.
+await expectReject("C_transfer of another amount rejected (RV7)", async () => {
+  const { w } = recoverOf();
+  await recoverNoir.execute({ ...w.inputs, ...pointIn("c_transfer", commit(999n, w.recipientView.rTransfer)) });
+});
+await expectReject("tampered v_tilde rejected (RV8)", async () => {
+  await recoverNoir.execute({ ...recoverOf().w.inputs, v_tilde: "0xdead" });
+});
+await expectReject("another recipient's viewing key rejected (RV5–RV7)", async () => {
+  const { w } = recoverOf();
+  await recoverNoir.execute({ ...w.inputs, ...pointIn("pvk_b", deriveKeys(randomScalar(), addrF).PVK) });
+});
+await expectReject("tampered r_tilde_aud_r rejected (RV_a4)", async () => {
+  const { inputs } = recoverOf().w;
+  await recoverNoir.execute({ ...inputs, r_tilde_aud_r: inputs.v_tilde_aud_r });
+});
+await expectReject("wrong source value rejected (RV1)", async () => {
+  await recoverNoir.execute({ ...recoverOf().w.inputs, v_s: fieldIn(901n) });
 });
 
 console.log(`\nparity: ${pass} passed, ${fail} failed`);

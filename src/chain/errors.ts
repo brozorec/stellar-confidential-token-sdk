@@ -9,7 +9,7 @@
  * Every `#[contracterror]` code in stellar-contracts is unique across the
  * workspace (Architecture.md "Error Codes"), so a code identifies its enum even
  * when the failing contract is deep in the call tree. Codes mirror these enums
- * at stellar-contracts v0.8.0; keep in sync if they change:
+ * at stellar-contracts v0.9.0-rc.1; keep in sync if they change:
  *   - CryptoError            1400–1499  (stellar_contract_utils::crypto)
  *   - AccessControlError     2000–2099  (stellar_access::access_control)
  *   - OwnableError           2100–2199  (stellar_access::ownable)
@@ -70,15 +70,24 @@ export const CONTRACT_ERRORS: Readonly<Record<number, string>> = {
   3512: "The token's address-as-field is already set.",
   3513: "The token's underlying asset is already set.",
   3514: "Non-canonical point encoding.",
+  3515: "The delegation's expiry ledger is in the past or beyond the maximum the network allows.",
   // Compliance (stellar_confidential::compliance)
   3600: "Compliance is not configured for this token.",
   3601: "This account is frozen and cannot transact. Ask the token admin to unfreeze it.",
   3602:
     "This account is not permitted by the token's compliance policy (allowlist). Ask the admin to allow it.",
   3603: "This account is not authorized by the underlying asset.",
-  3604: "Clawback requires the account to be frozen first.",
+  3604: "This operation requires the account to be frozen first.",
   3605: "The clawback amount must be strictly positive.",
   3606: "The clawback destination cannot be the token contract itself.",
+  // Compliance: permissioned profile
+  3607: "The token's permissioned profile is not configured.",
+  3608: "This token accepts registrations only under its designated auditor.",
+  3609: "The token's designated auditor is already set and cannot be changed.",
+  3610: "The approver cannot be the token contract itself.",
+  3611: "The approver cannot be a party to the operation it approves.",
+  3612: "A permissioned token needs an eligibility gate: a policy or SAC passthrough.",
+  3613: "Recovery requires the token to have an approver configured.",
 };
 
 const CONTRACT_CODE_RE = /Error\(Contract,\s*#(\d+)\)/;

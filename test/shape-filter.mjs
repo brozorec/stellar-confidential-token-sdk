@@ -21,6 +21,11 @@
 //              ABSENT AND data LIKE '%amount%' — the SAC's own `clawback`
 //              carries the asset in topic[2] and a bare i128 as data
 //   compliance_config_changed : topic[1] absent AND data LIKE '%sac_passthrough%'
+//   recovered : symbol = 'recovered' AND topic[2] is an address AND data LIKE
+//              '%v_tilde_aud_r%' — [recovered, from, to], the recipient
+//              channel of a transfer
+//   permissioned_config_changed : topic[1] absent AND data LIKE '%auditor_id%'
+//              (`approver` is omitted from the map when None)
 //   compliance/policy : symbol IN ('frozen','unfrozen','user_allowed',
 //              'user_disallowed','user_blocked','user_unblocked') AND topic[1]
 //              is an address, topic[2] absent, AND data has no fields (same
@@ -84,6 +89,8 @@ const KNOWN = new Set([
   "revoke_spender",
   "clawback",
   "compliance_config_changed",
+  "recovered",
+  "permissioned_config_changed",
   ...COMPLIANCE,
 ]);
 
@@ -117,6 +124,10 @@ function pipelineKeeps(topic, value) {
       return topicAddr(topic, 1) != null && topic?.[2] == null && hasKey(value, "amount");
     case "compliance_config_changed":
       return topic?.[1] == null && hasKey(value, "sac_passthrough");
+    case "recovered":
+      return topicAddr(topic, 2) != null && hasKey(value, "v_tilde_aud_r");
+    case "permissioned_config_changed":
+      return topic?.[1] == null && hasKey(value, "auditor_id");
     default:
       // Compliance/policy events: [symbol, account] with no data fields.
       if (COMPLIANCE.has(sym)) {
@@ -182,7 +193,10 @@ for (const [sym, r] of bySymbol) {
     check(`${sym}: shape [merge, account] + empty data`, topicAddr(t, 1) != null && topicAddr(t, 2) == null && isEmptyMap(v), `topics=${JSON.stringify(t)?.slice(0, 160)} value=${JSON.stringify(v)?.slice(0, 120)}`);
   } else if (sym === "clawback") {
     check(`${sym}: shape [clawback, account] (no topic[2]) + 'amount'`, topicAddr(t, 1) != null && t?.[2] == null && hasKey(v, "amount"), `topics=${JSON.stringify(t)?.slice(0, 160)} keys=${keys()}`);
-  } else if (sym === "set_spender" || sym === "spender_transfer" || sym === "revoke_spender" || sym === "compliance_config_changed") {
+  } else if (
+    sym === "set_spender" || sym === "spender_transfer" || sym === "revoke_spender" ||
+    sym === "compliance_config_changed" || sym === "recovered" || sym === "permissioned_config_changed"
+  ) {
     check(`${sym}: matches its pipeline branch`, pipelineKeeps(t, v), `topics=${JSON.stringify(t)?.slice(0, 160)} keys=${keys()}`);
   } else if (COMPLIANCE.has(sym)) {
     check(`${sym}: shape [${sym}, account] + empty data`, topicAddr(t, 1) != null && topicAddr(t, 2) == null && isEmptyMap(v), `topics=${JSON.stringify(t)?.slice(0, 160)} value=${JSON.stringify(v)?.slice(0, 120)}`);

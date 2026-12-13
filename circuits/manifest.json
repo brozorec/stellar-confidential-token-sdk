@@ -1,9 +1,9 @@
 {
   "source": {
     "repository": "https://github.com/OpenZeppelin/stellar-contracts",
-    "crate": "stellar-confidential 0.8.0",
-    "tag": "v0.8.0",
-    "commit": "ddc327eb92d63709436da3a8455f641c2d5476c5",
+    "crate": "stellar-confidential 0.9.0-rc.1",
+    "tag": "v0.9.0-rc.1",
+    "commit": "1f88887cacd8b4788226db406dbee32527293858",
     "path": "packages/confidential/circuits"
   },
   "toolchain": {
@@ -11,31 +11,34 @@
     "bb": "0.87.0"
   },
   "notes": [
+    "`source.tag` is a release candidate: the workspace Cargo.toml at that commit still carries the previous release version (0.8.0), so `tag` and `commit`, not a crates.io version, identify the protocol release.",
     "<name>.json is `nargo compile --package circuit_<name>` output with file_map source paths made repo-relative (debug-only field; bytecode and abi untouched).",
     "vks/<name>.vk.bin is copied verbatim from upstream vks/ and was reproduced byte-for-byte by upstream scripts/build_vk_bins.sh.",
     "circuits/disclosure/*.json are built from this repository's circuits/disclosure/noir/ by scripts/build-disclosure.mjs, which also writes the `disclosure` section below; `sha256` covers the upstream-sourced files only."
   ],
   "sha256": {
-    "register.json": "3e752a84cebd6c65e4a05e73a93faf1ee3d2f6b88eca87feb60f1aabf1b6e581",
-    "withdraw.json": "85f5fec0e95cc889279a997641694890b71b0a133f3cfb17731e80326d7b41d0",
-    "transfer.json": "56f80e69852160b8173e8fb2e1443214cd20298feda5944a2fe30a85b81dea7f",
-    "set_spender.json": "6a0eb09d0903bc7670454fef86516cc5694bfb39ace39d479b99eee381c143de",
-    "spender_transfer.json": "7c7c2151c09354f8ad74a54b54bd68f3f0d2b09f941ba401fa0c63271542a316",
-    "clawback.json":"15e9dce251c0d06bae948e517ae7063b8eec836cb4914c2a897c756bd6864d60",
+    "register.json": "8aa8510eeb95a4c33490bff5a269f8e03d70f8b73871053967b9e910bccc8bad",
+    "withdraw.json": "6596e08741f20c7c47e5fb152d9689995c6bbed1ce8570f59d2e94d445e4c753",
+    "transfer.json": "6cf82d41c98049ccb3983c4ab68030edb13bdec986a199e119b33abbf5552795",
+    "set_spender.json": "97a1c523f910509029fac313bda304ffedadd744acc2345e7ead2b17b0c6ff58",
+    "spender_transfer.json": "2acb679f0f4e6c3b755d45abe00f372ec8b8981c95313997f4aa788301c8bccf",
+    "clawback.json": "233e39a5aac99660ec001da7b178bfe4e44dff942e894c3d879a281343145320",
+    "recover.json": "dbecb2573e478b8366d3bb34f9bf9f8186d4c73fc48d86e98d40efd70ed7d438",
     "vks/register.vk.bin": "f994f89b761fac6905926971ab43a60928e39449dbabe934c32d3e13540c3f51",
-    "vks/withdraw.vk.bin": "9af904154ad8a92861cb2064e499d777ef571a3144636f549263fe8f5a28af74",
-    "vks/transfer.vk.bin": "cd77164631a37072d9ef85413b63f12dbaf7720a7c9069afc07277b02932b963",
-    "vks/set_spender.vk.bin": "8e5fc7db817e6ba1a536f9b1f98bc75e64ce14e35f636d7f05ca22ed7a8fd656",
+    "vks/withdraw.vk.bin": "274445d04e829fcef7874a8bb9136a7dadc489715b48a66c446ab01693953b6d",
+    "vks/transfer.vk.bin": "30c9c5bf3e1cd43883bdfacce7348607a9862205e603d1c0529b0c0ba708cfb3",
+    "vks/set_spender.vk.bin": "5de9ed80ead04ec215fe64a9e57b91cbbb55738702a3ebfe51549c889ba85ccd",
     "vks/spender_transfer.vk.bin": "c979e925ba265e207dd0de919dc29577e270bf7f75340a487e0d1b6396394ddc",
-    "vks/clawback.vk.bin": "665eb9cf680c89228084647b0d601183f44678c259ed400bd08226024310560b"
+    "vks/clawback.vk.bin": "1a97352f46c618e1e01545b593e878166b20cab0ad93bcba441d8e7beb6a01b0",
+    "vks/recover.vk.bin": "c72fbe71ddef10000d2a456d86f02bf5e82147f833a644acd1fe15c27bd9719a"
   },
   "disclosure": {
     "source": "circuits/disclosure/noir (this repository); circuit library from `source` above",
     "proof": "UltraHonk, keccak transcript, ZK flavour (verified off-chain by bb.js)",
     "sha256": {
-      "disclosure/disclose_recipient.json": "0ec99e292721c5e6e552f4c571ded274a89acb1b67e4c0d589499b326c415a18",
+      "disclosure/disclose_recipient.json": "cccd0097ec55ab23855cb02d2b3df240fbd048e7fba8b06542571dc7ff61a16e",
       "disclosure/disclose_recipient.vk.json": "29de28233e88bf1a405a816580b58c052147447d8f4943288819bb7200d3d410",
-      "disclosure/disclose_sender.json": "22b69526348a5e9bc21e2ff8941d179d79f8bd880acf7cf1be84687067c44eb1",
+      "disclosure/disclose_sender.json": "e978a2c6cc0e06b7fd1f9e18f7327d9ac8db50eddcf103bca24de9c98d824ff9",
       "disclosure/disclose_sender.vk.json": "388190c49d458af0c86f857e4d7390690f431c6ec28de262a82165c8e4e991b9"
     }
   }

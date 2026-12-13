@@ -35,6 +35,24 @@ export function fpAdd(a: bigint, b: bigint): bigint {
   return s < 0n ? s + FP_MODULUS : s;
 }
 
+/**
+ * The two limbs a circuit witnesses a FOLDED blinding as (lib.nr
+ * `commit_folded`; docs/protocol/proof-system.md#folded-openings): the
+ * canonical representative `x ∈ [0, p)` of `r` mod `p` (the Grumpkin group
+ * order), split as `lo = x mod 2^128`, `hi = x >> 128`.
+ *
+ * A blinding that went through a proofless fold (merge, `revoke_spender`,
+ * `clawback`, a receiving-balance credit) is a sum mod `p` and can land in
+ * `[r, p)`, which no single Noir `Field` encodes. This is the one reduction
+ * point for a witness: the limbs of `x + p` open the same commitment and the
+ * solver accepts them, but Barretenberg rejects the proof, so the reduction
+ * must happen here and nowhere later.
+ */
+export function foldedBlindingLimbs(r: bigint): { lo: bigint; hi: bigint } {
+  const x = fpAdd(r, 0n);
+  return { lo: x & ((1n << 128n) - 1n), hi: x >> 128n };
+}
+
 /** True iff `x` is a canonical representative (`0 <= x < r`). */
 export function isCanonicalFr(x: bigint): boolean {
   return x >= 0n && x < FR_MODULUS;

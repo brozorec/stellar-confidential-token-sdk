@@ -43,6 +43,24 @@ ok(isIdentity(pointFromBytes(zb)), "64 zero bytes -> identity");
 const P = scalarMul(123456789n, G);
 ok(pointFromBytes(pointToBytes(P)).equals(P), "point bytes round-trip");
 
+// Decoding rejects what the contract rejects: a point off the curve, or a
+// non-canonical coordinate. An off-curve point must never reach a secret
+// scalar (invalid-curve attack; see pointFromBytes).
+const coords = (x, y) => {
+  const b = new Uint8Array(64);
+  for (let i = 0; i < 32; i++) {
+    b[31 - i] = Number((x >> BigInt(8 * i)) & 0xffn);
+    b[63 - i] = Number((y >> BigInt(8 * i)) & 0xffn);
+  }
+  return b;
+};
+const rejects = (bytes) => { try { pointFromBytes(bytes); return false; } catch { return true; } };
+ok(rejects(coords(5n, 7n)), "off-curve point rejected at decode");
+ok(rejects(coords(P.toAffine().x, P.toAffine().y + 1n)), "on-curve x with a wrong y rejected");
+ok(rejects(coords(P.toAffine().x + FR_MODULUS, P.toAffine().y)), "non-canonical coordinate rejected");
+ok(rejects(new Uint8Array(63)), "wrong length rejected");
+ok(pointFromBytes(coords(P.toAffine().x, P.toAffine().y)).equals(P), "valid coordinates accepted");
+
 // scalarMul distributes: (a+b)·G == a·G + b·G.
 ok(scalarMul(7n, G).add(scalarMul(9n, G)).equals(scalarMul(16n, G)), "scalarMul distributes");
 

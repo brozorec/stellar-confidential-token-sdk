@@ -17,16 +17,27 @@ export interface StateStore {
   save(state: AccountState): Promise<void>;
 }
 
-/** JSON replacer: serialize bigints as `0x…` strings. */
+/**
+ * JSON replacer: serialize bigints as `0x…` strings, `-0x…` when negative.
+ * A replay that missed a credit can drive `v` below zero (a clawback subtracts
+ * its amount from the local total), and that state must still load, so the
+ * divergence check rather than the parser is what reports it.
+ */
 export function bigintReplacer(_key: string, value: unknown): unknown {
-  return typeof value === "bigint" ? `0x${value.toString(16)}` : value;
+  if (typeof value !== "bigint") return value;
+  return value < 0n ? `-0x${(-value).toString(16)}` : `0x${value.toString(16)}`;
 }
 
-/** Rebuild an {@link AccountState} from its JSON form (bigints as `0x…`). */
+/** Inverse of {@link bigintReplacer} for one value (`BigInt` rejects `-0x…`). */
+export function bigintFromJson(s: string): bigint {
+  return s.startsWith("-") ? -BigInt(s.slice(1)) : BigInt(s);
+}
+
+/** Rebuild an {@link AccountState} from its JSON form ({@link bigintReplacer}). */
 export function reviveState(raw: Record<string, unknown>): AccountState {
   const op = (o: { v: string; r: string }): { v: bigint; r: bigint } => ({
-    v: BigInt(o.v),
-    r: BigInt(o.r),
+    v: bigintFromJson(o.v),
+    r: bigintFromJson(o.r),
   });
   return {
     address: raw.address as string,

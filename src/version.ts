@@ -16,14 +16,20 @@ import { toHex32 } from "./crypto/field.js";
 
 export const VERSIONS = {
   /** This package. */
-  sdk: "0.3.0",
-  /** The protocol release (and its documentation set) the SDK implements. */
+  sdk: "0.4.0",
+  /**
+   * The protocol release (and its documentation set) the SDK implements.
+   * `version` is the release the tag names. `v0.9.0-rc.1` is a release
+   * candidate: the crate's Cargo version at that commit is still the previous
+   * release's (0.8.0), so `tag` and `commit` identify the release, not a
+   * crates.io version.
+   */
   protocol: {
     crate: "stellar-confidential",
-    version: "0.8.0",
+    version: "0.9.0-rc.1",
     repository: "https://github.com/OpenZeppelin/stellar-contracts",
-    tag: "v0.8.0",
-    commit: "ddc327eb92d63709436da3a8455f641c2d5476c5",
+    tag: "v0.9.0-rc.1",
+    commit: "1f88887cacd8b4788226db406dbee32527293858",
     docs: "packages/confidential/docs",
   },
   /** Producing toolchain of the circuits and VKs, and the proving stack. */
@@ -41,11 +47,12 @@ export const VERSIONS = {
    */
   verificationKeys: {
     "vks/register.vk.bin": "f994f89b761fac6905926971ab43a60928e39449dbabe934c32d3e13540c3f51",
-    "vks/withdraw.vk.bin": "9af904154ad8a92861cb2064e499d777ef571a3144636f549263fe8f5a28af74",
-    "vks/transfer.vk.bin": "cd77164631a37072d9ef85413b63f12dbaf7720a7c9069afc07277b02932b963",
-    "vks/set_spender.vk.bin": "8e5fc7db817e6ba1a536f9b1f98bc75e64ce14e35f636d7f05ca22ed7a8fd656",
+    "vks/withdraw.vk.bin": "274445d04e829fcef7874a8bb9136a7dadc489715b48a66c446ab01693953b6d",
+    "vks/transfer.vk.bin": "30c9c5bf3e1cd43883bdfacce7348607a9862205e603d1c0529b0c0ba708cfb3",
+    "vks/set_spender.vk.bin": "5de9ed80ead04ec215fe64a9e57b91cbbb55738702a3ebfe51549c889ba85ccd",
     "vks/spender_transfer.vk.bin": "c979e925ba265e207dd0de919dc29577e270bf7f75340a487e0d1b6396394ddc",
-    "vks/clawback.vk.bin": "665eb9cf680c89228084647b0d601183f44678c259ed400bd08226024310560b",
+    "vks/clawback.vk.bin": "1a97352f46c618e1e01545b593e878166b20cab0ad93bcba441d8e7beb6a01b0",
+    "vks/recover.vk.bin": "c72fbe71ddef10000d2a456d86f02bf5e82147f833a644acd1fe15c27bd9719a",
     "disclosure/disclose_recipient.vk.json": "29de28233e88bf1a405a816580b58c052147447d8f4943288819bb7200d3d410",
     "disclosure/disclose_sender.vk.json": "388190c49d458af0c86f857e4d7390690f431c6ec28de262a82165c8e4e991b9",
   },

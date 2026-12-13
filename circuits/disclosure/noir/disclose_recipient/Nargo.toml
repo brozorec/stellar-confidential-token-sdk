@@ -9,4 +9,4 @@ compiler_version = "=1.0.0"
 # The circuit library is the one the core circuits are compiled from, at the
 # release whose VKs the SDK ships (circuits/manifest.json `source`).
 [dependencies]
-stellar_confidential_lib = { git = "https://github.com/OpenZeppelin/stellar-contracts", tag = "v0.8.0", directory = "packages/confidential/circuits/lib" }
+stellar_confidential_lib = { git = "https://github.com/OpenZeppelin/stellar-contracts", tag = "v0.9.0-rc.1", directory = "packages/confidential/circuits/lib" }

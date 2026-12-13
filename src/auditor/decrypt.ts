@@ -35,6 +35,13 @@
  * Each event alone opens the `C_a` it wrote. `revoke_spender` opens no
  * channel: folding it needs the opening from the delegation's last
  * state-changing event, which a single-event decryptor does not keep.
+ *
+ * A `recovered` event (permissioned profile) carries the recipient channel of
+ * a transfer and nothing else: the moved total and its `r_transfer`, under the
+ * RECIPIENT's `auditor_id`.
+ *
+ * These are single-event decryptors. `engine.ts` (`AuditorEngine`) folds them
+ * across events into the standing openings a clawback or recovery proof needs.
  */
 
 import { H, ecdh, scalarMul, type Point } from "../crypto/grumpkin.js";
@@ -43,6 +50,7 @@ import { DOMAIN } from "../crypto/constants.js";
 import { addressToField } from "../crypto/address.js";
 import { poseidonWithDomain, spongeSqueeze2, spongeSqueeze3 } from "../crypto/poseidon2.js";
 import type {
+  RecoveredEvent,
   SetSpenderEvent,
   SpenderTransferEvent,
   TransferEvent,
@@ -95,6 +103,18 @@ export function auditTransferRecipientChannel(
   const sX = ecdh(k, ev.rE);
   const [mV, mR] = spongeSqueeze2(DOMAIN.AUDITOR_RECIPIENT, sX, ev.sigma);
   return { amount: frMod(ev.vAudR - mV), rTransfer: frMod(ev.rAudR - mR) };
+}
+
+/**
+ * Decrypt a `recovered` event with the recipient's auditor secret `k`: the
+ * whole balance moved out of `from`, and the `r_transfer` that opens the
+ * commitment credited to `to`.
+ */
+export function auditRecovered(
+  k: bigint,
+  ev: Pick<RecoveredEvent, "rE" | "sigma" | "vAudR" | "rAudR">,
+): AuditedRecipientChannel {
+  return auditTransferRecipientChannel(k, ev);
 }
 
 /** Both channels of one transfer, decrypted under a single auditor key. */

@@ -2,13 +2,14 @@
  * Circuit-artifact loading.
  *
  * The compiled ACIR circuits live in `circuits/<name>.json` (committed,
- * compiled by nargo 1.0.0-beta.11 from stellar-contracts v0.8.0; provenance
- * and sha256s in `circuits/manifest.json`). In the browser, import these JSON
- * files through the bundler and construct a {@link CircuitProver} directly. In
- * Node (scripts, tests) use {@link loadCircuit} below.
+ * compiled by nargo 1.0.0-beta.11 from the stellar-contracts release recorded
+ * in `circuits/manifest.json`, with provenance and sha256s). In the browser,
+ * import these JSON files through the bundler and construct a
+ * {@link CircuitProver} directly. In Node (scripts, tests) use
+ * {@link loadCircuit} below.
  *
- * `clawback` is shipped for auditor tooling; this SDK has no clawback witness
- * builder yet. Every other circuit has a builder in `witness/`.
+ * Every circuit has a builder in `witness/`. `clawback` and `recover` belong
+ * to the compliance extension and are proven by the auditor role.
  */
 
 import { readFileSync } from "node:fs";
@@ -22,7 +23,8 @@ export type CircuitName =
   | "transfer"
   | "set_spender"
   | "spender_transfer"
-  | "clawback";
+  | "clawback"
+  | "recover";
 
 const circuitsDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "circuits");
 

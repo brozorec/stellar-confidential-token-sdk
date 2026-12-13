@@ -25,6 +25,7 @@ import type { WithdrawWitness } from "../witness/withdraw.js";
 import type { TransferWitness } from "../witness/transfer.js";
 import type { SetSpenderWitness } from "../witness/set-spender.js";
 import type { SpenderTransferWitness } from "../witness/spender-transfer.js";
+import type { RecoverWitness } from "../witness/recover.js";
 import type { EscrowedDvk } from "../crypto/delegation.js";
 
 // `scvBytes` is typed for Buffer but accepts any byte view at runtime; normalize
@@ -91,9 +92,14 @@ export function encodeClawbackData(proof: Uint8Array): xdr.ScVal {
   return scvBytes(scvStruct({ proof: scvBytes(proof) }).toXDR());
 }
 
-export function encodeTransferData(w: TransferWitness, proof: Uint8Array): xdr.ScVal {
-  const p = w.payload;
-  const payload = scvStruct({
+/**
+ * `TransferPayload` as its contracttype ScMap. Besides the `data` envelope,
+ * this exact value is an argument of the approval a permissioned deployment's
+ * approver signs (`approval.ts`), so it must be the struct the contract
+ * decodes, byte for byte.
+ */
+export function transferPayloadVal(p: TransferWitness["payload"]): xdr.ScVal {
+  return scvStruct({
     c_spend_new: pointVal(p.cSpendNew),
     c_transfer: pointVal(p.cTransfer),
     r_e_point: pointVal(p.rE),
@@ -106,7 +112,10 @@ export function encodeTransferData(w: TransferWitness, proof: Uint8Array): xdr.S
     b_tilde_aud_s: fieldVal(p.bAudS),
     r_tilde_aud_s: fieldVal(p.rAudS),
   });
-  return envelope(payload, proof);
+}
+
+export function encodeTransferData(w: TransferWitness, proof: Uint8Array): xdr.ScVal {
+  return envelope(transferPayloadVal(w.payload), proof);
 }
 
 export function encodeSetSpenderData(w: SetSpenderWitness, proof: Uint8Array): xdr.ScVal {
@@ -128,9 +137,9 @@ export function encodeSetSpenderData(w: SetSpenderWitness, proof: Uint8Array): x
   return envelope(payload, proof);
 }
 
-export function encodeSpenderTransferData(w: SpenderTransferWitness, proof: Uint8Array): xdr.ScVal {
-  const p = w.payload;
-  const payload = scvStruct({
+/** `SpenderTransferPayload` as its contracttype ScMap (see {@link transferPayloadVal}). */
+export function spenderTransferPayloadVal(p: SpenderTransferWitness["payload"]): xdr.ScVal {
+  return scvStruct({
     c_a_new: pointVal(p.cANew),
     c_transfer: pointVal(p.cTransfer),
     r_e_point: pointVal(p.rE),
@@ -143,5 +152,25 @@ export function encodeSpenderTransferData(w: SpenderTransferWitness, proof: Uint
     a_tilde_aud_s: fieldVal(p.aAudS),
     r_tilde_aud_s: fieldVal(p.rAudS),
   });
-  return envelope(payload, proof);
+}
+
+export function encodeSpenderTransferData(w: SpenderTransferWitness, proof: Uint8Array): xdr.ScVal {
+  return envelope(spenderTransferPayloadVal(w.payload), proof);
+}
+
+/** `RecoverPayload` as its contracttype ScMap (see {@link transferPayloadVal}). */
+export function recoverPayloadVal(p: RecoverWitness["payload"]): xdr.ScVal {
+  return scvStruct({
+    c_transfer: pointVal(p.cTransfer),
+    r_e_point: pointVal(p.rE),
+    v_tilde: fieldVal(p.vTilde),
+    sigma: fieldVal(p.sigma),
+    v_tilde_aud_r: fieldVal(p.vAudR),
+    r_tilde_aud_r: fieldVal(p.rAudR),
+  });
+}
+
+/** `RecoverData { payload, proof }` (permissioned profile, `recover`). */
+export function encodeRecoverData(w: RecoverWitness, proof: Uint8Array): xdr.ScVal {
+  return envelope(recoverPayloadVal(w.payload), proof);
 }

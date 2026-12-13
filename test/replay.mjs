@@ -17,8 +17,9 @@ import { recoverEscrowedDvk } from "../src/crypto/delegation.ts";
 import { buildTransferWitness } from "../src/witness/transfer.ts";
 import { buildSetSpenderWitness } from "../src/witness/set-spender.ts";
 import { buildSpenderTransferWitness } from "../src/witness/spender-transfer.ts";
+import { buildRecoverWitness } from "../src/witness/recover.ts";
 import { StateEngine, StateDivergedError, StateUnverifiedError } from "../src/state/engine.ts";
-import { MemoryStore } from "../src/state/store.ts";
+import { MemoryStore, bigintReplacer, reviveState } from "../src/state/store.ts";
 
 let pass = 0, fail = 0;
 function check(name, cond, detail) {
@@ -250,6 +251,30 @@ console.log("divergence is loud and names the accumulator:");
   check("spendableForProof gates on spendable only", !(opening instanceof Error));
 }
 {
+  // A deposit of 100 this replay never sees, then a clawback of 60: the chain
+  // holds 40, the replay lands on −60. A JSON store (as in the browser and on
+  // disk) must load that again, so the next sync reports the divergence
+  // instead of failing to parse.
+  const at = (ledger, name, topics, fields) => ({
+    id: `${(BigInt(ledger) << 32n).toString()}-1`, ledger, txHash: `neg${ledger}`,
+    topic: [sym(name), ...topics.map(adr)], value: data(fields),
+  });
+  const evs = [
+    at(11, "register", [A], { auditor_id: xdr.ScVal.scvU32(0) }),
+    at(13, "clawback", [A], { amount: i128(60n) }),
+  ];
+  const json = new Map();
+  const store = {
+    load: async (a) => (json.has(a) ? reviveState(JSON.parse(json.get(a))) : null),
+    save: async (s) => void json.set(s.address, JSON.stringify(s, bigintReplacer)),
+  };
+  const onchain = onchainOf(scalarMul(40n, G), IDENTITY);
+  const first = await engineFor(evs, onchain, { store }).sync().catch((e) => e);
+  check("missed credit, then a clawback → a negative local value", first?.state?.spendable.v === -60n, String(first?.state?.spendable.v ?? first));
+  const again = await engineFor([], onchain, { store }).sync().catch((e) => e);
+  check("… which a JSON store loads, so the next sync reports the divergence", again instanceof StateDivergedError, String(again));
+}
+{
   const engine = engineFor([], null);
   const err = await engine.sync().catch((e) => e);
   check("unregistered account with no on-chain record syncs clean", !(err instanceof Error), String(err));
@@ -371,6 +396,81 @@ const lastEv = events.at(-1);
     gate instanceof StateUnverifiedError && /sync\(\) before proving/.test(gate.message),
     String(gate),
   );
+}
+
+// --- recovered (permissioned profile) -----------------------------------------
+// compliance/storage.rs::recover: `from` is reset to the identity on both
+// sides, `to` gets C_receive += C_transfer. The event is built by the real
+// recover witness builder; the on-chain commitments by point arithmetic.
+console.log("recovered:");
+const recoveredEv = (from, to, q) =>
+  ev("recovered", [from, to], {
+    r_e_point: pnt(q.rE), v_tilde: fld(q.vTilde), sigma: fld(q.sigma),
+    v_tilde_aud_r: fld(q.vAudR), r_tilde_aud_r: fld(q.rAudR),
+  });
+{
+  // As `to`: the whole balance of X (70 + 5) arrives as a transfer received.
+  const rw = buildRecoverWitness({
+    token: TOKEN, spendable: { v: 70n, r: randomScalar() }, receiving: { v: 5n, r: randomScalar() },
+    pvkB: me.PVK, kAudR: audR,
+  });
+  const evs = [
+    ev("register", [A], { auditor_id: xdr.ScVal.scvU32(0) }),
+    ev("deposit", [X, A], { amount: i128(3n) }),
+    recoveredEv(X, A, rw.payload),
+  ];
+  const recv = scalarMul(3n, G).add(rw.payload.cTransfer);
+  const state = await engineFor(evs, onchainOf(IDENTITY, recv)).sync().catch((e) => e);
+  check("as `to`: sync verifies against C_receive + C_transfer", !(state instanceof Error), String(state));
+  check("… receiving credited with the moved total", state?.receiving?.v === 78n, String(state?.receiving?.v));
+  check("… under the transfer blinding", state?.receiving?.r === rw.recipientView.rTransfer);
+
+  const parsed = (await (await import("../src/chain/events.ts")).fetchEvents(
+    {
+      cfg: { contracts: { token: TOKEN } },
+      server: { getEvents: async () => ({ events: evs, cursor: `${(BigInt(HEAD + 50) << 32n).toString()}-0`, latestLedger: HEAD + 50 }) },
+    },
+    { startLedger: 1 },
+  )).events.at(-1);
+  check(
+    "recovered event decodes from XDR (topics from/to, recipient-side data)",
+    parsed?.type === "recovered" && parsed.from === X && parsed.to === A && parsed.rE.equals(rw.payload.rE) &&
+      parsed.vTilde === rw.payload.vTilde && parsed.sigma === rw.payload.sigma &&
+      parsed.vAudR === rw.payload.vAudR && parsed.rAudR === rw.payload.rAudR,
+  );
+}
+{
+  // As `from`: after the full scenario above (146 spendable), my balance is
+  // recovered into C. Both sides restart at zero; a later deposit lands on it.
+  const rw = buildRecoverWitness({
+    token: TOKEN, spendable: { v: 146n, r: 0n }, receiving: { v: 0n, r: 0n },
+    pvkB: bob.PVK, kAudR: audR,
+  });
+  const out = recoveredEv(A, C, rw.payload);
+  const after = ev("deposit", [X, A], { amount: i128(9n) });
+  const state = await engineFor([...events, out, after], onchainOf(IDENTITY, scalarMul(9n, G))).sync().catch((e) => e);
+  check("as `from`: sync verifies against (O, later credit)", !(state instanceof Error), String(state));
+  check("… spendable reset to (0, 0)", state?.spendable?.v === 0n && state?.spendable?.r === 0n);
+  check("… receiving restarts after the event", state?.receiving?.v === 9n && state?.receiving?.r === 0n);
+
+  // A client that missed everything before the recovery still converges: the
+  // event overwrites both sides, as a checkpoint overwrites one.
+  const late = await engineFor(
+    [ev("register", [A], { auditor_id: xdr.ScVal.scvU32(0) }), out, after],
+    onchainOf(IDENTITY, scalarMul(9n, G)),
+  ).sync().catch((e) => e);
+  check("as `from`: a replay that missed the prior history converges at the event", !(late instanceof Error), String(late));
+
+  // The balance read must sit at the fetched ledger for a mismatch to count.
+  const head = 10 + seq + 1;
+  const missed = await scriptedEngine(
+    [{ events: [...events, after], ledger: head }],
+    [{ account: onchainOf(IDENTITY, scalarMul(9n, G)), ledger: head }],
+  ).engine.sync().catch((e) => e);
+  check("a missed recovered event → StateDivergedError", missed instanceof StateDivergedError, String(missed));
+  // Receiving was (0, 0) before the event and is reset to it, so only the
+  // spendable side shows the miss.
+  check("… on the spendable side only", missed?.report?.spendableOk === false && missed?.report?.receivingOk === true);
 }
 
 console.log(`\nreplay: ${pass} passed, ${fail} failed`);
