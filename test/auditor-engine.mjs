@@ -326,6 +326,19 @@ console.log("a missed event is caught before proving:");
   const w = await engine.clawbackWitness({ account: A, amount: 1n, destination: null }).catch((e) => e);
   check("clawbackWitness refuses the diverged opening", w instanceof AuditorStateDivergedError);
 }
+{
+  // Missing carol's 40 leaves alice at 570 locally when 600 of the real 610 is
+  // clawed back: the replay lands on −30. The store must still load it, so
+  // the chain check, not the JSON parser, is what reports the divergence.
+  const party = (e, i) => Address.fromScVal(e.topic[i]).toString();
+  const credit = c.events.find((e) => e.topic[0].sym().toString() === "transfer" && party(e, 1) === C && party(e, 2) === A);
+  const engine = engineFor(c, { evs: c.events.filter((e) => e !== credit) });
+  const st = await engine.sync();
+  check("missed credit, then a clawback → a negative local value", st.accounts[A].spendable?.v === -30n, String(st.accounts[A].spendable?.v));
+  const err = await engine.openingsForProof(A).catch((e) => e);
+  check("… which the store still loads, and openingsForProof reports", err instanceof AuditorStateDivergedError, String(err));
+  check("… a negative value round-trips", parseAuditorState(serializeAuditorState(st)).accounts[A].spendable.v === -30n);
+}
 
 console.log("openings this auditor cannot know are null, never stale:");
 {

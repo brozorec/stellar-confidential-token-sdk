@@ -52,7 +52,7 @@ import { hybridFetchEvents } from "../chain/event-source.js";
 import type { IndexerClient } from "../chain/indexer.js";
 import { clawbackNonce, isFrozen } from "../chain/admin.js";
 import { addOpening, type Opening } from "../state/types.js";
-import { bigintReplacer } from "../state/store.js";
+import { bigintFromJson, bigintReplacer } from "../state/store.js";
 import { buildClawbackWitness, type ClawbackWitness } from "../witness/clawback.js";
 import { buildRecoverWitness, type RecoverWitness } from "../witness/recover.js";
 import {
@@ -97,7 +97,7 @@ export interface AuditorStore {
   save(state: AuditorState): Promise<void>;
 }
 
-/** JSON form of an {@link AuditorState} (bigints as `0x…`), for a store to persist. */
+/** JSON form of an {@link AuditorState} ({@link bigintReplacer}), for a store to persist. */
 export function serializeAuditorState(state: AuditorState): string {
   return JSON.stringify(state, bigintReplacer);
 }
@@ -109,7 +109,7 @@ export function parseAuditorState(json: string): AuditorState {
     accounts: Record<string, { address: string; spendable: RawOpening; receiving: RawOpening }>;
     delegations: Record<string, NonNullable<RawOpening>>;
   };
-  const op = (o: NonNullable<RawOpening>): Opening => ({ v: BigInt(o.v), r: BigInt(o.r) });
+  const op = (o: NonNullable<RawOpening>): Opening => ({ v: bigintFromJson(o.v), r: bigintFromJson(o.r) });
   return {
     token: raw.token,
     auditorId: raw.auditorId,

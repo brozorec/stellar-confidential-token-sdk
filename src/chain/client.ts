@@ -36,10 +36,13 @@ const DELEGATION_NOT_FOUND = 3504;
 const POLL_INTERVAL_MS = 2000;
 const MAX_POLL_ATTEMPTS = 60;
 
+/** How long an invocation's transaction stays valid, from when it is built. */
+const TX_TIMEOUT_SECONDS = 180;
+
 /**
  * Default lifetime of a second party's authorization, in ledgers past the
- * simulation's: about five minutes, comfortably past the 180 s the
- * transaction itself stays valid.
+ * simulation's: about five minutes, to cover the authorizer's own turnaround
+ * plus the {@link TX_TIMEOUT_SECONDS} the transaction stays valid after it.
  */
 const DEFAULT_AUTH_VALID_LEDGERS = 60;
 
@@ -351,7 +354,7 @@ export class ChainClient {
       networkPassphrase: this.cfg.networkPassphrase,
     })
       .addOperation(new Contract(contractId).call(method, ...args))
-      .setTimeout(180)
+      .setTimeout(TX_TIMEOUT_SECONDS)
       .build();
 
     let sim = await this.server.simulateTransaction(tx);
@@ -375,10 +378,13 @@ export class ChainClient {
       }
       // Same transaction (cloneFrom keeps the sequence number), now carrying
       // its authorizations: simulation enforces them instead of recording.
+      // Its validity window restarts here, so a slow authorizer does not eat
+      // into the time left for the source's own signature.
       const op = tx.operations[0] as Operation.InvokeHostFunction;
-      tx = TransactionBuilder.cloneFrom(tx)
+      tx = TransactionBuilder.cloneFrom(tx, { fee: BASE_FEE, timebounds: undefined })
         .clearOperations()
         .addOperation(Operation.invokeHostFunction({ func: op.func, auth, source: op.source }))
+        .setTimeout(TX_TIMEOUT_SECONDS)
         .build();
       sim = await this.server.simulateTransaction(tx);
       if (rpc.Api.isSimulationError(sim)) {

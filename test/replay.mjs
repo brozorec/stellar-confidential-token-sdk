@@ -19,7 +19,7 @@ import { buildSetSpenderWitness } from "../src/witness/set-spender.ts";
 import { buildSpenderTransferWitness } from "../src/witness/spender-transfer.ts";
 import { buildRecoverWitness } from "../src/witness/recover.ts";
 import { StateEngine, StateDivergedError, StateUnverifiedError } from "../src/state/engine.ts";
-import { MemoryStore } from "../src/state/store.ts";
+import { MemoryStore, bigintReplacer, reviveState } from "../src/state/store.ts";
 
 let pass = 0, fail = 0;
 function check(name, cond, detail) {
@@ -249,6 +249,30 @@ console.log("divergence is loud and names the accumulator:");
   check("… spendable still consistent, so proving is allowed", err?.report?.spendableOk === true);
   const opening = await engine.spendableForProof().catch((e) => e);
   check("spendableForProof gates on spendable only", !(opening instanceof Error));
+}
+{
+  // A deposit of 100 this replay never sees, then a clawback of 60: the chain
+  // holds 40, the replay lands on −60. A JSON store (as in the browser and on
+  // disk) must load that again, so the next sync reports the divergence
+  // instead of failing to parse.
+  const at = (ledger, name, topics, fields) => ({
+    id: `${(BigInt(ledger) << 32n).toString()}-1`, ledger, txHash: `neg${ledger}`,
+    topic: [sym(name), ...topics.map(adr)], value: data(fields),
+  });
+  const evs = [
+    at(11, "register", [A], { auditor_id: xdr.ScVal.scvU32(0) }),
+    at(13, "clawback", [A], { amount: i128(60n) }),
+  ];
+  const json = new Map();
+  const store = {
+    load: async (a) => (json.has(a) ? reviveState(JSON.parse(json.get(a))) : null),
+    save: async (s) => void json.set(s.address, JSON.stringify(s, bigintReplacer)),
+  };
+  const onchain = onchainOf(scalarMul(40n, G), IDENTITY);
+  const first = await engineFor(evs, onchain, { store }).sync().catch((e) => e);
+  check("missed credit, then a clawback → a negative local value", first?.state?.spendable.v === -60n, String(first?.state?.spendable.v ?? first));
+  const again = await engineFor([], onchain, { store }).sync().catch((e) => e);
+  check("… which a JSON store loads, so the next sync reports the divergence", again instanceof StateDivergedError, String(again));
 }
 {
   const engine = engineFor([], null);

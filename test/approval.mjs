@@ -433,6 +433,35 @@ console.log("ChainClient.invoke with a second authorizer:");
     check("… round-trips through XDR with its auth", sent.operations[0].auth.length === 2);
   }
   {
+    // A slow approver: ten minutes pass while it decides. The transaction's
+    // 180 s window must start after it signs, not at the first build.
+    const { client, calls } = stubClient([sourceEntry, entryFor("deposit", args)]);
+    const realNow = Date.now;
+    let signedAt = 0;
+    try {
+      await submitDeposit(client, signer, SOURCE, TO, 5_000n, {
+        auth: [approvalSigner({
+          secret: approver.secret(), token: TOKEN,
+          approve: () => {
+            const later = realNow() + 600_000;
+            Date.now = () => later;
+            signedAt = Math.floor(later / 1000);
+            return true;
+          },
+        })],
+      });
+    } finally {
+      Date.now = realNow;
+    }
+    const built = Number(calls.simulated[0].timeBounds.maxTime);
+    const sent = Number(calls.sent[0].timeBounds.maxTime);
+    check(
+      "a slow approver: the window restarts once it has signed",
+      built < signedAt && sent === signedAt + 180,
+      `built ${built}, sent ${sent}, signed at ${signedAt}`,
+    );
+  }
+  {
     const { client, calls } = stubClient([sourceEntry, entryFor("deposit", args)]);
     const err = await throwsA(ApprovalRefusedError, () =>
       submitDeposit(client, signer, SOURCE, TO, 5_000n, {

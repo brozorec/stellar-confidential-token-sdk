@@ -41,7 +41,7 @@ const args = process.argv.slice(2);
 const CHECK = args.includes("--check");
 const repoFlag = args.indexOf("--repo");
 const repoArg = repoFlag >= 0 ? args[repoFlag + 1] : undefined;
-const tag = args.find((a, i) => !a.startsWith("--") && i !== repoFlag + 1);
+const tag = args.find((a, i) => !a.startsWith("--") && (repoFlag < 0 || i !== repoFlag + 1));
 if (!tag || (repoFlag >= 0 && !repoArg)) {
   console.error("usage: vendor-circuits.mjs <tag> [--repo <url|path>] [--check]");
   process.exit(1);
